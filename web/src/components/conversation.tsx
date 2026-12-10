@@ -247,7 +247,7 @@ export function ConversationView({ id, back }: { id: string; back?: { to: string
 
       <div
         ref={scroller}
-        className="scroll-thin min-h-0 flex-1 overflow-y-auto"
+        className="scroll-thin relative min-h-0 flex-1 overflow-y-auto"
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;

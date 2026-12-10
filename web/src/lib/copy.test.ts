@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CopyButton } from "../components/copy-button.tsx";
@@ -141,5 +142,39 @@ describe("CopyButton", () => {
     expect(html).toContain('aria-label="Copy message"');
     expect(html).not.toContain("tabindex");
     expect(html).toContain("focus-visible:opacity-100");
+  });
+});
+
+/** The declarations of one rule of index.css, by its exact selector. */
+function cssRule(selector: string): string {
+  const css = readFileSync(new URL("../index.css", import.meta.url), "utf8");
+  const at = css.indexOf(`\n${selector} {`);
+  if (at < 0) throw new Error(`no rule ${selector}`);
+  const start = css.indexOf("{", at) + 1;
+  return css.slice(start, css.indexOf("}", start));
+}
+
+// A positioned element (the copy button, sr-only status text) must have a positioned ancestor inside the message
+// list. Else the browser places it against the page: it does not scroll with the list, and a message far down the
+// list makes the page taller than the window (0.9.2: the app filled only the top of the window).
+describe("layout of messages", () => {
+  test("the message copy button is the containing block of its sr-only status text", () => {
+    const html = renderToStaticMarkup(createElement(CopyButton, { text: "x", label: "Copy message" }));
+    expect(html).toContain('class="sr-only"');
+    expect(html).toMatch(/^<button[^>]* class="relative /);
+  });
+
+  test("a code block is the containing block of its copy button and status text", () => {
+    expect(cssRule(".md .md-code")).toContain("position: relative");
+    expect(cssRule(".md-copy")).toContain("position: absolute");
+    expect(cssRule(".md-copy-status")).toContain("position: absolute");
+    const { html } = renderMarkdown("```\nx\n```");
+    expect(html).toMatch(/^<div class="md-code"><pre>[\s\S]*<\/pre>\s*<button [^>]*class="md-copy"[\s\S]*<span class="md-copy-status"/);
+  });
+
+  test("a long line of code scrolls inside its block, never wider than the bubble", () => {
+    const pre = cssRule(".md pre");
+    expect(pre).toContain("overflow-x: auto");
+    expect(pre).toContain("max-width: 100%");
   });
 });

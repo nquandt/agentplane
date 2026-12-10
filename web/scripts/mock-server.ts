@@ -311,6 +311,16 @@ function seed() {
     const c = newConversation("chat", platform, ada, ago(60 * 20), { title: "Sandbox pool sizing" });
     say(c, ada, "How many sandboxes can the cloud-shared pool run at the same time?", ago(60 * 20));
     say(c, platform, "The `cloud-shared` pool runs **up to 40 sandboxes** at the same time. At 80% use, it adds nodes; that takes about 4 minutes.", ago(60 * 20 - 1));
+    // A long answer with wide code blocks: the code scrolls inside its block, the page does not scroll.
+    const feed = "https://pkgs.dev.azure.com/contoso/28b4f669-1d2e-4c55-9a7b-3f0e8d6c2a41/_packaging/internal-feed/nuget/v3/flat2/contoso.scheduler.client";
+    const log = (n: number) => Array.from({ length: n }, (_, i) => `info :   GET ${feed}/index.json  (attempt ${i + 1}, OK ${120 + i}ms, cache miss, package source mapping: internal-feed)`).join("\n");
+    const d = newConversation("chat", platform, ada, ago(30), { title: "Add the client package from the feed" });
+    say(d, ada, "Can the sandbox read the internal feed?", ago(40));
+    say(d, platform, `Yes, with the feed credential of the profile. The check:\n\n\`\`\`text\n${log(12)}\n\`\`\``, ago(39));
+    say(d, ada, "Which version of Contoso.Scheduler.Client is in the internal feed?", ago(35));
+    say(d, platform, `The feed has 4.2.0 (the latest) and 4.1.3. The search:\n\n\`\`\`text\n${log(20)}\n\`\`\``, ago(34));
+    say(d, ada, "Add Contoso.Scheduler.Client from the internal feed to the API project.", ago(30));
+    say(d, platform, `I added the package. The restore log:\n\n\`\`\`text\ndotnet add package Contoso.Scheduler.Client --source internal-feed\n${log(24)}\n\`\`\`\n\nThe second restore used the cache:\n\n\`\`\`text\n${log(16)}\ninfo : PackageReference for 'Contoso.Scheduler.Client' version '4.2.0' added to file '/workspace/api/src/Api/Api.csproj'.\n\`\`\`\n\nThe build passes.`, ago(29));
     const t = newConversation("thread", platform, dan, ago(200), { title: "How do I get a GPU sandbox?" });
     say(t, dan, "How do I get a sandbox with a GPU for a model test?", ago(200));
     say(t, platform, "GPU sandboxes are not in the shared pools yet. Use the `gpu-preview` pool: ask in this room, and a sponsor adds you.", ago(199));
