@@ -1,0 +1,245 @@
+# agentplane
+
+Agent Plane owns agents: their definitions, their identities, who may talk to them, and their conversations. It
+runs agents on [Sand](https://github.com/nquandt/sand) compute, and agents get tools through
+[Switchboard](https://github.com/nquandt/switchboard). Orchestra and Teams are its clients.
+
+Status: **phase 1b, the chat API**. The design and the decisions are in the platform repository:
+[docs/agent-plane.md](https://github.com/nquandt/platform/blob/main/docs/agent-plane.md),
+[ADR 0006](https://github.com/nquandt/platform/blob/main/docs/adr/0006-private-work-is-the-person-shared-work-is-the-agent.md)
+and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent-plane-owns-agents.md).
+
+## What it has
+
+- The registry schema (`src/registry/schema.ts`): one YAML file for each agent, and a pools file.
+- `agentplane check <folder>`: checks a registry. Use it in the CI of the registry repository.
+- `agentplane agent new <id>`: scaffolds a new agent in a registry and prints the steps that need a person (see
+  "Add an agent").
+- The access checks (`src/access.ts`): invoke, maintain, read and write a conversation, and agent-to-agent calls
+  (both sides must declare the edge; one hop only).
+- The chat API ([docs/api.md](docs/api.md), Teams semantics): private **chats** with members, **rooms** (one for each
+  team) with **threads**, messages read from Sand's transcript, and a long poll. The phase 0 and phase 1 paths stay.
+- Threads where people talk (0.6.0): in a thread the agent answers only a message that mentions it (`@lab`,
+  `@Lab`, `@Sandbox Agent`). The other messages are stored by Agent Plane and shown in the thread; the next
+  mention sends them to the agent before the question, so the agent has the whole thread
+  ([docs/api.md](docs/api.md), "Threads: the agent answers when mentioned"). A chat sends every message to the agent.
+- A conversation store (SQLite). It keeps conversations, members, actors, the people who signed in, references to
+  Sand, and the people's messages of threads (`thread_messages`). It keeps no other message text.
+- `HttpSandClient`: the Sand agent host contract (sand `docs/agent-host.md`, section 11), with an app-only token
+  from a managed identity. `FakeSand` for the tests and a local computer.
+- A Sand session of an agent gets the agent's instructions (a header with its name and description, then the file of
+  the conversation's persona; no persona chosen: the agent's first persona) and the gateway tools of its grants
+  (`<upstream>__*` for each grant, on the gateway `AGENTPLANE_SAND_GATEWAY`).
+- Typed runs ([docs/runs.md](docs/runs.md), platform ADR 0013): run personas with input and output schemas,
+  `POST /v1/runs`, `GET /v1/runs/{id}` with a long poll, cancel, problem+json errors, and `GET /v1/openapi.json`.
+  Services call with the app role `AgentPlane.Invoke`.
+- Entra sign-in (scope `AgentPlane.Use`; app role `AgentPlane.Invoke` for a service) and a dev sign-in from headers, with a list of dev people for the web app.
+- The web app (`web/dist`) at `/`, and a `Dockerfile`.
+
+It does not yet talk to Switchboard or Teams. See [docs/design.md](docs/design.md) for the next phases.
+
+## Use
+
+```bash
+bun install
+bun test
+bun run typecheck
+bun src/main.ts check examples/registry
+
+# Local server: dev sign-in (headers give the caller; only on 127.0.0.1) and a fake Sand
+AGENTPLANE_REGISTRY=examples/registry AGENTPLANE_DEV_AUTH=1 AGENTPLANE_FAKE_SAND=1 \
+  AGENTPLANE_DEV_PEOPLE=examples/dev-people.json bun src/main.ts serve
+
+ADA='-H x-agentplane-principal:user:00000000-0000-0000-0000-00000000a001 -H x-agentplane-name:Ada -H x-agentplane-groups:00000000-0000-0000-0000-00000000b002'
+curl -s $ADA -H content-type:application/json localhost:8080/v1/chats \
+  -d '{"agentId":"lab","content":"What is the status of sample 42?","clientRequestId":"c1"}'
+curl -s $ADA "localhost:8080/v1/conversations/<id>/messages?after=0&wait=20"
+```
+
+`examples/dev-people.json` is the same list as the web app's `web/scripts/dev-people.json`: Ada (the lab sponsor,
+in the lab team), Ben (lab and payments), Chloe (payments: an outsider to the lab team) and Dan (engineers only: the
+platform agent).
+
+| Setting | Meaning |
+| --- | --- |
+| `AGENTPLANE_REGISTRY` | The registry folder. The service does not start if the registry has an error. |
+| `PORT` | Default 8080. |
+| `AGENTPLANE_HOSTNAME` | The address to listen on. Default `0.0.0.0`; `127.0.0.1` with dev sign-in. |
+| `AGENTPLANE_TENANT_ID`, `AGENTPLANE_CLIENT_ID` | Entra sign-in. The client ID is the app of Agent Plane's API. |
+| `AGENTPLANE_WEB_CLIENT_ID` | The app ID that the web app signs in with. Default: `AGENTPLANE_CLIENT_ID`. The scope is always `api://<AGENTPLANE_CLIENT_ID>/AgentPlane.Use`. |
+| `AGENTPLANE_DEV_AUTH=1` | No sign-in; the caller comes from `x-agentplane-principal`, `-name`, `-groups`, `-roles`, `-chain`. Never in a deployment. |
+| `AGENTPLANE_DEV_PEOPLE` | With dev sign-in: a JSON file of `{ principal, name, groups, roles }`. `/config.json` gives it as `devPeople`. |
+| `AGENTPLANE_ENVIRONMENT` | The environment of the definitions to use. Default `dev`. |
+| `AGENTPLANE_DB` | The SQLite file. Default: in memory. |
+| `AGENTPLANE_DB_JOURNAL` | `wal` (default) or `delete`. Use `delete` for a file on Azure Files. |
+| `AGENTPLANE_SAND_URL` | Sand's API. Set: the conversations run on Sand. |
+| `AGENTPLANE_SAND_AUDIENCE` | The audience of Sand's API, for example `api://<app ID of Sand's API>`. The token comes from `DefaultAzureCredential` (a managed identity; `AZURE_CLIENT_ID` for a user-assigned one). |
+| `AGENTPLANE_SAND_HARNESS` | The harness of new sessions. Default `omp` (Sand has turned off the `claude` harness). |
+| `AGENTPLANE_SAND_MODEL` | Optional. The model of new sessions (`<provider>/<model>`). Default: Sand's default for the owner. |
+| `AGENTPLANE_SAND_BACKEND` | Sand's cloud backend. Default `cloud`. |
+| `AGENTPLANE_SAND_GATEWAY` | The MCP gateway of Sand whose tools a session gets for the agent's grants. Default `default`. |
+| `AGENTPLANE_FAKE_SAND=1` | The conversations run on an in-memory fake Sand. Only with dev sign-in, and not with `AGENTPLANE_SAND_URL`. |
+| `AGENTPLANE_RUN_TOOLS_GATEWAY`, `AGENTPLANE_RUN_TOOLS_CALLER` | The output tools of runs: the name of Agent Plane's agent-host entry in Sand's `SAND_SERVICES` (its relay has `mcp: true`; `agentplane`), and `service:<app ID of Sand's managed identity>` (docs/runs.md, "Output tools"). Not set: a run's output is its last message. With the fake Sand they are on. |
+| `AGENTPLANE_WEBHOOKS`, `AGENTPLANE_RUN_SWEEP_SECONDS`, `AGENTPLANE_RUN_INACTIVITY_SECONDS`, `AGENTPLANE_RUN_RETENTION_DAYS` | Runs: the callback hosts, the receiver's Entra audience (a token of the managed identity on each try) and an optional secret (by variable name) of each caller, the sweep of active runs (default 15 s), the inactivity before a resume (default 300 s), and the days a run is kept after its end (default 7). docs/runs.md, "Webhooks". |
+| `AGENTPLANE_RUN_SANDBOX_CLEANUP` | At a run's end (`succeeded`, `failed`, `cancelled`, `timed_out`): `delete` its Sand sandbox (default) or `keep` it, for debugging. A failed delete is tried again at the sweep, 5 tries in all. docs/runs.md, "The end of a run". |
+| `AGENTPLANE_SAND_SESSION_LIMITS=1` | Send a run's deadline and turn limit to Sand (`limits`, Sand S5; a Sand without it refuses the field). Default off: Agent Plane checks the deadline at each read. |
+| `AGENTPLANE_FAKE_SAND_DELAY_MS` | The time of a fake turn. Default 1500, so that the web app shows the "working" state. |
+| `AGENTPLANE_WEB_DIR` | The built web app. Default `<repo>/web/dist`. |
+| `AGENTPLANE_SWITCHBOARD_URL` | Optional. Switchboard, to wake and keep alive together with Sand (below). Not set: no Switchboard ping. |
+| `AGENTPLANE_WAKE` | `off`: no pings to Sand and Switchboard. Default on. |
+| `AGENTPLANE_WAKE_INTERVAL_SECONDS` | The keepalive period, and the quiet time after which a person's request pings at once. Default 240. |
+| `AGENTPLANE_WAKE_IDLE_SECONDS` | How long after the last request of a person the keepalive goes on. Default 600. |
+| `AGENTPLANE_WAKE_TURN_SECONDS` | A conversation that is `working` counts as activity while its last activity is at most this old. Default 1800. |
+| `AGENTPLANE_WAKE_TIMEOUT_SECONDS` | The most time that one ping waits. Default 60 (a cold Switchboard answers after about 26 s). |
+
+With no Sand (no `AGENTPLANE_SAND_URL` and no fake), the conversation paths answer 503.
+
+### Wake-up and keepalive of Sand and Switchboard
+
+Sand's control plane and Switchboard scale to zero, and so does Agent Plane in the POC. A cold Switchboard needs
+about 26 s, and a new agent session waits 30 s for its MCP servers. So Agent Plane sends `GET <url>/healthz` (no
+auth) to `AGENTPLANE_SAND_URL` and `AGENTPLANE_SWITCHBOARD_URL`, and to no other address:
+
+- when the process starts (a cold start of Agent Plane means that a person just opened it);
+- at a person's authenticated request (`/v1/...`) after a quiet time of `AGENTPLANE_WAKE_INTERVAL_SECONDS` with no
+  ping; `/healthz`, `/v1/version`, `/config.json`, the web app's files, refused sign-ins and agents' calls do not count;
+- every `AGENTPLANE_WAKE_INTERVAL_SECONDS` while the last request of a person is at most
+  `AGENTPLANE_WAKE_IDLE_SECONDS` old, or a conversation's turn runs (`working`).
+
+Then nothing: Sand and Switchboard scale to zero after their cooldown. Each round is one log line, for example
+`agentplane: wake (activity): sand 200 in 140 ms, switchboard 200 in 25890 ms`. A hidden tab of the web app sends no
+polls, so a forgotten tab does not keep the products up.
+
+## Container
+
+```bash
+docker build -t agentplane .
+docker run -p 8080:8080 -v <registry>:/registry:ro -v agentplane-data:/data \
+  -e AGENTPLANE_REGISTRY=/registry -e AGENTPLANE_DB=/data/agentplane.db ... agentplane
+```
+
+The image builds the web app when `web/package.json` is there. It runs `bun src/main.ts serve` as the user `bun`
+on port 8080.
+
+## Compatibility
+
+| Agent Plane | Sand | Sand agent host API |
+|---|---|---|
+| 0.9.x | 0.23.0 or later (as 0.8.x; a run's end deletes its sandbox with `DELETE /v1/sandboxes/<id>`) | 1 |
+| 0.8.x | 0.23.0 or later (runs: `policy` R-15, `limits` S5, the host relay R-12) | 1 |
+| 0.3.x | 0.19.1 or later | 1 |
+| 0.2.x | 0.19.1 or later (`mcp` and `instructions` on `POST /v1/sessions`) | 1 |
+| 0.1.x | 0.18.0 or later | 1 |
+
+`GET /v1/version` gives the deployed version, the API version of Agent Plane and what it needs from Sand.
+A breaking change of Sand's agent host API follows platform `docs/releases.md`: Sand's release notes name the break,
+and Agent Plane has an open pull request for it.
+
+## Release and deploy
+
+Agent Plane deploys alone, into its own resource group (platform ADR 0008; the POC: `rg-agentplane`). The Azure
+resources and the settings of the deployment (the environment variables above, and the scale: 0 to 1 replica, HTTP
+scaling with the default cooldown of 300 s) are in `infra/main.bicep`; `bun scripts/deploy.ts` drives it (platform
+ADR 0010). The registry only stores images: no ACR Task builds them (`az acr build` is not used).
+
+### A deploy by hand, without CI (`--build local`)
+
+This is the path of a new tenant, or of any deploy without GitHub Actions. It needs `az` (signed in), `bun`, `git`,
+and Docker with `buildx`.
+
+1. Write a profile, outside the repository: a copy of [`examples/deploy-profile.json`](examples/deploy-profile.json)
+   with the tenant's values. It has identifiers only, never a credential. There are no defaults: a missing required
+   field stops the deploy before any change, and names the field.
+2. The first time (the owner; it makes the AcrPull role assignment, so it needs Owner or User Access Administrator):
+   `bun scripts/deploy.ts --config <profile> --base-only` makes or updates the registry, the identity, the log
+   workspace, the environment, the storage account and its file share.
+3. `bun scripts/deploy.ts --config <profile> --dry-run --tag v<version>` shows the changes
+   (`az deployment group what-if`) and changes nothing.
+4. `bun scripts/deploy.ts --config <profile> --tag v<version> --build local` builds the image with the local
+   `docker buildx` (linux/amd64, one manifest), pushes it after `az acr login` when the tag is not in the registry,
+   and deploys. Without `--build local` the deploy builds no image: a missing `agentplane:<tag>` stops it and says
+   how to get it.
+
+| Profile field | Required | The setting |
+| --- | --- | --- |
+| `resourceGroup`, `location` | yes | The resource group (the names of the resources come from it) and its region. |
+| `tenantId`, `clientId` | yes | `AGENTPLANE_TENANT_ID`, `AGENTPLANE_CLIENT_ID` (the app of Agent Plane's API). |
+| `sandUrl`, `sandAudience` | yes | `AGENTPLANE_SAND_URL` (`https://<host>`), `AGENTPLANE_SAND_AUDIENCE` (`api://<app ID of Sand's API>`). |
+| `switchboardUrl` | no | `AGENTPLANE_SWITCHBOARD_URL`. Not set: no Switchboard ping. |
+| `runToolsGateway`, `runToolsCaller` | no, both or neither | `AGENTPLANE_RUN_TOOLS_GATEWAY` (`agentplane`), `AGENTPLANE_RUN_TOOLS_CALLER` (`service:<app ID of Sand's managed identity>`). |
+| `sandSessionLimits` | no | `"1"`: `AGENTPLANE_SAND_SESSION_LIMITS=1` (Sand 0.23.0 and later). |
+| `runSandboxCleanup` | no | `AGENTPLANE_RUN_SANDBOX_CLEANUP`: `delete` (the default) or `keep`. |
+| `webhooks` | no | `AGENTPLANE_WEBHOOKS`: the list `[{ caller, hosts, audience, secretEnv? }]` (or its JSON text), checked as the app checks it. No secret: a field other than these four is refused. |
+
+A webhook caller's `secretEnv` names an environment variable. The deploy reads it from its own environment (set it in
+the shell before the deploy; it is never printed), checks it (`whsec_` and base64 of at least 24 bytes), and gives it
+to the app as a container app secret (`webhook-secret-<n>`) behind that variable. A missing or invalid secret stops
+the deploy.
+
+### Release (CI)
+
+Push a tag `v<version>` (the version in `package.json`): the workflow `release.yml` tests, builds the image
+`agentplane:v<version>` with GitHub Actions (job `image`, on a GitHub-hosted runner, `docker/build-push-action` with
+the GitHub Actions cache), pushes it to Agent Plane's own registry, and deploys it with
+`bun scripts/deploy.ts --config <profile>`. A manual run of the workflow redeploys a tag (the image of a tag in the
+registry is not built again). The profile is the secret `AGENTPLANE_POC_PROFILE` of the environment `poc` (the JSON of
+the profile); without it the workflow stops. A webhook secret named by `secretEnv` is added to the `env` of the deploy
+step, from an environment secret of the same name.
+- Before the deploy, the release workflow deletes old images (`scripts/registry-cleanup.ts`), to keep the registry
+  under the 10 GB of the Basic SKU: the newest 10 version tags, the tag being deployed and the live image stay; other
+  tags and untagged manifests go (`az acr repository delete`). A redeploy of an older tag builds its image again.
+- A release deploys only the app: the deploy app is Contributor of the group. `--base-only` is the owner's (above).
+
+The image has no agent registry. The `nquandt/agents` repository publishes the definitions to `/data/registry` on
+Agent Plane's file share and restarts the app.
+
+### The platform dashboard (optional)
+
+Agent Plane can show on the platform dashboard (nquandt/platform ADR 0009). Nothing changes until the owner sets,
+in the `poc` environment of this repository:
+
+- the secret `PLATFORM_STATUS_KEY` (64 hexadecimal characters, `openssl rand -hex 32`; keep it, so the endpoint ID
+  does not change) and the variable `PLATFORM_DASHBOARD_IDS` (the `endpointId` of the dashboard's
+  `GET /v1/version`): the deploy gives them to the app, and Agent Plane answers the dashboard over iroh
+  (`src/status.ts`, `src/vendor/platform-status.ts`). Both are needed; without them the status is off.
+- the variables `PLATFORM_DASHBOARD_URL` and `PLATFORM_DASHBOARD_AUDIENCE`: the release workflow registers each deploy.
+  The deploy app needs the app role `Platform.Register` on the dashboard's app. The step never fails a release.
+
+The status is optional in the code too: when `@number0/iroh` (an optional dependency) cannot load, or the endpoint
+cannot bind, Agent Plane logs one line and runs as before. Its checks report only what Agent Plane knows (the
+registry, whether Sand is set); they never call Sand, so the dashboard does not wake it.
+
+## A registry
+
+```text
+pools.yaml               the pools (Sand backends with an owner) that agents can run on
+agents/<id>.yaml         one agent; the file name is the ID
+agents/<id>/...          files that the agent names, such as persona instructions
+```
+
+Run personas (`runPersonas`) and their schema files are in [docs/runs.md](docs/runs.md).
+
+A persona's instructions file, with the header that Agent Plane adds, must be at most 32 KiB (Sand's limit on
+`instructions`). A larger file is an error of the registry.
+
+`examples/registry` is a full example. All IDs in it are placeholders.
+
+## Add an agent
+
+The whole flow, with the owner of each step, is platform
+[docs/agent-onboarding.md](https://github.com/nquandt/platform/blob/main/docs/agent-onboarding.md). The command does
+the registry part and prints the rest:
+
+```bash
+# 1. No identity yet: writes nothing, prints the Entra command (Sand's scripts/setup-identities.ts)
+bun src/main.ts agent new docs-helper --registry ../agents --description "Answers questions about the platform docs."   --team platform --sponsor <object ID> --invoke-group <group ID> --grant github:read --grant ado:read --tenant <tenant ID>
+
+# 2. After a person made the identity: the same command with its client ID writes the files
+bun src/main.ts agent new docs-helper ... --entra-agent-id <client ID>
+```
+
+It writes `agents/<id>.yaml` and `agents/<id>/personas/<persona>.md`, only when the registry with them has no error.
+Then it prints the Sand identities entry, the `agentHost.identities` line, the deploy commands, the model login
+(`sand admin agent-login <identity> github-copilot`), the Switchboard identities entry and rules, and the pull
+request commands. It never makes an identity or changes a deployment. `bun src/main.ts agent new --help` lists the
+options (`--dry-run`, `--pool`, `--persona`, `--git-repo`, `--github-app`, `--sand-identity`, `--blueprint`, ...).

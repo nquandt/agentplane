@@ -1,0 +1,14 @@
+# Example pools. All IDs in this example registry are placeholders.
+pools:
+  - id: personal-docker
+    description: A person's own Docker host. It cannot host agent identities.
+    owner: { kind: user, id: "00000000-0000-0000-0000-000000000001" }
+    hostsAgents: false
+  - id: cloud-personal
+    description: Cloud sandboxes that people make for themselves with the Sand CLI.
+    owner: { kind: platform, id: platform }
+    hostsAgents: false
+  - id: cloud-shared
+    description: The shared cloud pool for agents.
+    owner: { kind: platform, id: platform }
+    hostsAgents: true

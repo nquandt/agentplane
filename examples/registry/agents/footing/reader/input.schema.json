@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rulePackId", "repoUrl"],
+  "properties": {
+    "rulePackId": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The rule pack to grade against." },
+    "repoUrl": { "type": "string", "minLength": 8, "maxLength": 300, "description": "The https URL of the repository." },
+    "branch": { "type": "string", "maxLength": 200, "description": "Default: the default branch." },
+    "ref": { "type": "string", "maxLength": 100, "description": "A commit. Wins over branch." }
+  }
+}

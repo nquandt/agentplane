@@ -1,0 +1,31 @@
+id: lab
+displayName: Lab
+description: Lab services. Ask about experiments, the scheduler APIs and lab results.
+team: lab
+sponsors: ["00000000-0000-0000-0000-00000000a001"]
+maintainers:
+  groups: ["00000000-0000-0000-0000-00000000b001"]   # lab engineers
+invoke:
+  groups: ["00000000-0000-0000-0000-00000000b002"]   # lab team, all members
+visibility: team
+environments:
+  dev:
+    entraAgentId: "00000000-0000-0000-0000-00000000c001"
+    githubApp: lab-dev
+    pools: [cloud-shared]
+personas:
+  - id: reviewer
+    description: Reviews pull requests in the lab repositories.
+    switchboardProfile: reviewer
+    instructions: personas/reviewer.md
+  - id: researcher
+    description: Reads lab results and documents, and writes findings.
+    switchboardProfile: read-only
+grants:
+  - { upstream: github, maxTier: write }
+  - { upstream: confluence, maxTier: write }
+  - { upstream: azure-devops, maxTier: write }
+elevations: []
+a2a:
+  mayCall: [platform]
+  acceptsFrom: [payments]

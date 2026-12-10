@@ -1,0 +1,46 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Caller } from "../src/auth.ts";
+
+export const EXAMPLE = join(import.meta.dir, "..", "examples", "registry");
+
+export const LAB_SPONSOR = "00000000-0000-0000-0000-00000000a001";
+export const LAB_MAINTAINERS = "00000000-0000-0000-0000-00000000b001";
+export const LAB_TEAM = "00000000-0000-0000-0000-00000000b002";
+export const ENGINEERS = "00000000-0000-0000-0000-00000000b004";
+export const PERSON = "11111111-1111-1111-1111-111111111111";
+
+export function person(groups: string[] = [], extra: Partial<Caller> = {}): Caller {
+  return { principal: `user:${PERSON}`, name: null, userId: PERSON, groups, groupsOverage: false, roles: [], chain: [], via: "dev", ...extra };
+}
+
+export function agent(id: string, chain: string[] = [`user:${PERSON}`]): Caller {
+  return { principal: `agent:${id}`, name: null, userId: null, groups: [], groupsOverage: false, roles: [], chain, via: "dev" };
+}
+
+/** Write a registry from a map of relative path to file text, and return its folder. */
+export function registryDir(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), "agentplane-"));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+export const POOLS = `pools:
+  - { id: shared, owner: { kind: platform, id: platform }, hostsAgents: true }
+`;
+
+export function agentYaml(id: string, extra = ""): string {
+  return `id: ${id}
+displayName: ${id}
+description: The ${id} agent.
+team: ${id}
+sponsors: ["00000000-0000-0000-0000-00000000a001"]
+invoke: { groups: ["00000000-0000-0000-0000-00000000b002"] }
+environments:
+  dev: { entraAgentId: "00000000-0000-0000-0000-00000000c001", pools: [shared] }
+${extra}`;
+}

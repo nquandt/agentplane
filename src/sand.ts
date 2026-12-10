@@ -1,0 +1,736 @@
+/**
+ * The Sand API as Agent Plane uses it (sand `docs/agent-host.md`, section 11).
+ *
+ * Agent Plane is a client of the public Sand API with an app-only token that has the role `Sand.AgentHost`. Each call
+ * names the owner (`x-sand-owner: agent:<identity>`) and the actor (`x-sand-actor`, `x-sand-actor-name`). Sand keeps
+ * the transcript; Agent Plane keeps references to it and reads it through this interface. It never copies it.
+ *
+ * - `HttpSandClient`: the real Sand.
+ * - `FakeSand`: in memory, for the tests and a local computer. It has Sand's item shapes and answers after a delay.
+ */
+
+import type { SessionPolicy } from "./runs/policy.ts";
+
+export interface CreateSessionInput {
+  /** The Sand identity name. The owner is `agent:<identity>`. */
+  identity: string;
+  actor: string;
+  actorName?: string | null;
+  title: string;
+  /** Labels on the Sand session. Sand accepts only the prefix `agentplane.` from a host. */
+  labels: Record<string, string>;
+  /**
+   * The Switchboard profile of the persona. Not sent: Sand's `POST /v1/sessions` has no field for it (Sand 0.19 calls
+   * an existing Switchboard by URL, and the gateway decides the tools by the agent identity). The fake keeps it.
+   */
+  switchboardProfile?: string;
+  /** Extra system instructions for the harness (Sand's `instructions`, at most 32 KiB). */
+  instructions?: string;
+  /** The MCP servers of the session (Sand's `mcp.servers`, docs/mcp.md). Only with a new sandbox. */
+  mcp?: { servers: Record<string, SandMcpServer> };
+  /** The model of this session (`<provider>/<model>`). Not set: the deployment's model, else Sand's default. */
+  model?: string;
+  /** Sand S5 (unreleased after sand 0.22.0): a deadline and a turn limit. Older Sand refuses the field (400). */
+  limits?: { timeoutSeconds?: number; maxTurns?: number };
+  /**
+   * The Git and pull-request policy of the new sandbox (Sand R-15, nquandt/sand #245; docs/git.md "The policy of a
+   * session"). Each run sends one; a chat sends none.
+   */
+  policy?: SessionPolicy;
+  clientRequestId: string;
+}
+
+/** A gateway entry of Sand's MCP settings (Sand docs/mcp.md, "`gateway`"). */
+export interface SandMcpServer {
+  gateway: string;
+  path?: string;
+  /** Tool patterns, for example `github__*`. */
+  tools?: string[];
+}
+
+export interface SandSessionRef {
+  sandboxId: string;
+  sessionId: string;
+}
+
+export interface SendPromptInput {
+  identity: string;
+  sessionId: string;
+  actor: string;
+  actorName?: string | null;
+  content: string;
+  clientRequestId: string;
+}
+
+/** Stop the running turn of a session (sand `POST /v1/sessions/<id>/interrupt`). */
+export interface InterruptInput {
+  identity: string;
+  sessionId: string;
+  actor: string;
+  actorName?: string | null;
+  /** 8 to 128 characters. A retry with the same ID gets the first result. */
+  clientRequestId: string;
+}
+
+export interface ReadInput {
+  identity: string;
+  sessionId: string;
+  /** The reader, for Sand's audit. Optional on a read. */
+  actor?: string;
+}
+
+export interface SandEvent {
+  seq: number;
+  type: string;
+  actor?: string;
+  data: Record<string, unknown>;
+}
+
+/** A transcript item as Sand stores it (sand `src/contract/session.ts`, `Item`). Only the fields that Agent Plane reads. */
+export type SandItem =
+  | { kind: "user_message"; id: string; text: string; author?: string; promptId?: string }
+  | { kind: "assistant_message"; id: string; text: string }
+  | { kind: string; id: string; [field: string]: unknown };
+
+/** One element of `GET /v1/sessions/<id>/items`. `lastSeq` grows when Sand changes the item. */
+export interface SandStoredItem {
+  item: SandItem;
+  firstSeq: number;
+  lastSeq: number;
+  promptId: string | null;
+}
+
+/** A prompt that is not finished: queued or processing (Sand's `queue` in the session snapshot). */
+export interface SandOpenPrompt {
+  id: string;
+  author: string;
+  content: string;
+  status: "queued" | "processing";
+  createdAt: string;
+}
+
+export interface SandTranscript {
+  /** The items with `lastSeq` > after, in order. */
+  items: SandStoredItem[];
+  /** The prompts that are not finished, the first one first. */
+  open: SandOpenPrompt[];
+  /** The last prompt, if it failed. */
+  failedPromptId: string | null;
+  /** Why the last prompt failed (Sand's `failure.error`, redacted by Sand), when it failed. */
+  failureError?: string | null;
+  /** Sand's session status, for example "starting", "idle", "running" or "failed". */
+  sessionStatus: string;
+  /** The last seq of the session's log. */
+  lastSeq: number;
+}
+
+export type PromptWaitStatus = "running" | "done" | "failed" | "cancelled" | "interrupted";
+
+export interface SandClient {
+  createSession(input: CreateSessionInput): Promise<SandSessionRef>;
+  /** Queue a prompt. A retry with the same `clientRequestId` gets the first result. */
+  sendPrompt(input: SendPromptInput): Promise<{ promptId: string }>;
+  /** The transcript after `after`, and the state of the prompts. */
+  transcript(input: ReadInput & { after: number }): Promise<SandTranscript>;
+  /** Wait until the prompt ends or the time ends (Sand's long poll, at most 25 s). */
+  waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }>;
+  /** Phase 1: the log of a session after `after`. */
+  events(input: ReadInput & { after: number }): Promise<{ events: SandEvent[]; cursor: number }>;
+  /**
+   * Stop the running turn: Sand sends `turn.interrupt` to the harness, and the prompt ends as canceled. A 409 SandError
+   * when no prompt runs.
+   */
+  interrupt(input: InterruptInput): Promise<{ interrupted: true }>;
+  /** Remove a queued prompt (sand `DELETE /v1/sessions/<id>/prompts/<prompt ID>`). A 409 SandError when it is not queued. */
+  cancelPrompt(input: ReadInput & { promptId: string; actor: string }): Promise<void>;
+  /** Archive the session (sand `PATCH /v1/sessions/<id>` with `archived: true`): Sand stops its sandbox. */
+  archiveSession(input: ReadInput & { actor: string }): Promise<void>;
+  /**
+   * Delete a sandbox (sand `DELETE /v1/sandboxes/<id>`): Sand removes its cloud sandbox, revokes its tokens and removes
+   * its record. Only a sandbox of this host and owner. A 404 SandError when it is not there (any more).
+   */
+  deleteSandbox(input: { identity: string; sandboxId: string; actor: string }): Promise<void>;
+}
+
+export class SandError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SandError";
+  }
+}
+
+/** Sand's ID of the transcript item of a prompt (`u_<prompt ID>`, sand `src/control/sessions/store.ts`). */
+export const userItemId = (promptId: string) => `u_${promptId}`;
+
+// ------------------------------------------------------------------ the fake
+
+interface FakePrompt extends SandOpenPrompt {
+  actorName: string | null;
+  final: "completed" | "failed" | "canceled" | null;
+  timer?: ReturnType<typeof setTimeout>;
+  error?: string;
+}
+
+interface FakeSession {
+  identity: string;
+  ref: SandSessionRef;
+  title: string;
+  labels: Record<string, string>;
+  switchboardProfile?: string;
+  instructions?: string;
+  mcp?: CreateSessionInput["mcp"];
+  model?: string;
+  limits?: CreateSessionInput["limits"];
+  policy?: CreateSessionInput["policy"];
+  archived: boolean;
+  events: SandEvent[];
+  /** By item ID. */
+  items: Map<string, SandStoredItem>;
+  prompts: FakePrompt[];
+  receipts: Map<string, string>;
+  listeners: Set<() => void>;
+}
+
+export interface FakeSandOptions {
+  /** The identities that this host may own (`agentHost.identities`). Empty: all. */
+  identities?: readonly string[];
+  /** The time of the fake turn, in ms. Default 1500. */
+  delayMs?: number;
+  /** No timers: a turn ends only when the test calls `finish` (deterministic tests). */
+  manual?: boolean;
+  /**
+   * Make the answer to a prompt (it may call the output tools first, as an agent does). Return null to make the
+   * prompt fail.
+   */
+  answer?: (prompt: FakePromptView) => string | null | Promise<string | null>;
+  /** True: the turn of this prompt runs until it is interrupted (an agent at long work). */
+  hold?: (prompt: FakePromptView) => boolean;
+}
+
+/** What the fake's `answer` and `hold` see of a prompt. */
+export interface FakePromptView {
+  content: string;
+  actor: string;
+  actorName: string | null;
+  promptId: string;
+  sessionId: string;
+  labels: Record<string, string>;
+}
+
+function fakeAnswer(prompt: FakePromptView): string {
+  const who = prompt.actorName ?? prompt.actor;
+  const agent = prompt.labels["agentplane.agent"] ?? "the agent";
+  const quote = prompt.content.length > 300 ? `${prompt.content.slice(0, 300)}...` : prompt.content;
+  return [
+    `Hello **${who}**. This is a fake answer from *${agent}*.`,
+    "",
+    quote
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n"),
+    "",
+    `- Asked by: ${who} (\`${prompt.actor}\`)`,
+    `- Prompt: \`${prompt.promptId}\``,
+    "",
+    "Set `AGENTPLANE_SAND_URL` to talk to a real agent on Sand.",
+  ].join("\n");
+}
+
+/** An in-memory Sand with the rules and the shapes of the agent host that matter to Agent Plane. */
+export class FakeSand implements SandClient {
+  readonly sessions = new Map<string, FakeSession>();
+  private readonly creates = new Map<string, SandSessionRef>();
+  private next = 1;
+  private readonly identities: readonly string[];
+  private readonly delayMs: number;
+  private readonly manual: boolean;
+  private readonly answer: NonNullable<FakeSandOptions["answer"]>;
+  private readonly hold: FakeSandOptions["hold"];
+
+  constructor(options: FakeSandOptions | readonly string[] = {}) {
+    const settings: FakeSandOptions = Array.isArray(options) ? { identities: options as readonly string[] } : (options as FakeSandOptions);
+    this.identities = settings.identities ?? [];
+    this.delayMs = settings.delayMs ?? 1500;
+    this.manual = settings.manual ?? false;
+    this.answer = settings.answer ?? fakeAnswer;
+    this.hold = settings.hold;
+  }
+
+  /** The fake answer of a chat (for a wrapper of `answer`). */
+  defaultAnswer(prompt: FakePromptView): string {
+    return fakeAnswer(prompt);
+  }
+
+  /** Sand's rule for `x-sand-actor`: `user:<object ID>` or `agent:<id>`, else 400 (sand `parseActor`). */
+  private checkActor(actor: string | undefined) {
+    if (actor === undefined) return;
+    const user = /^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(actor);
+    if (!user && !/^agent:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(actor)) {
+      throw new SandError(400, 'the header x-sand-actor must be "user:<object ID>" or "agent:<id>"');
+    }
+  }
+
+  private checkIdentity(identity: string) {
+    if (this.identities.length > 0 && !this.identities.includes(identity)) {
+      throw new SandError(403, `the identity "${identity}" is not in the list of this host`);
+    }
+  }
+
+  private session(identity: string, sessionId: string): FakeSession {
+    this.checkIdentity(identity);
+    const session = this.sessions.get(sessionId);
+    if (!session || session.identity !== identity) throw new SandError(404, "no such session");
+    return session;
+  }
+
+  private log(session: FakeSession, type: string, actor: string | undefined, data: Record<string, unknown>): number {
+    const seq = session.events.length + 1;
+    session.events.push({ seq, type, actor, data });
+    return seq;
+  }
+
+  private upsert(session: FakeSession, item: SandItem, promptId: string | null, actor?: string) {
+    const seq = this.log(session, "item.upsert", actor, { item });
+    const found = session.items.get(item.id);
+    session.items.set(item.id, { item, firstSeq: found?.firstSeq ?? seq, lastSeq: seq, promptId });
+  }
+
+  private changed(session: FakeSession) {
+    for (const listener of [...session.listeners]) listener();
+  }
+
+  /** Start the next queued prompt if none is in progress; answer it after the delay. */
+  private dispatch(session: FakeSession) {
+    if (session.prompts.some((prompt) => prompt.status === "processing" && !prompt.final)) return;
+    const prompt = session.prompts.find((entry) => entry.status === "queued" && !entry.final);
+    if (!prompt) return;
+    prompt.status = "processing";
+    this.log(session, "prompt.started", prompt.author, { promptId: prompt.id });
+    this.upsert(session, { kind: "user_message", id: userItemId(prompt.id), text: prompt.content, author: prompt.author, promptId: prompt.id }, prompt.id, prompt.author);
+    // The turn's work: a tool call that runs until the answer, and a failed gateway tool when the prompt names GitHub.
+    const read = { kind: "tool_call", id: `t_${prompt.id}`, name: "read", detail: { type: "read", path: "README.md" } };
+    this.upsert(session, { ...read, status: "running" }, prompt.id);
+    if (/github/i.test(prompt.content)) {
+      this.upsert(
+        session,
+        { kind: "tool_call", id: `g_${prompt.id}`, name: "github__get_me", status: "failed", detail: { type: "other", input: {} }, error: "no tool github__get_me" },
+        prompt.id,
+      );
+    }
+    this.changed(session);
+    if (this.manual || this.hold?.(this.view(session, prompt))) return;
+    prompt.timer = setTimeout(() => void this.end(session, prompt), this.delayMs);
+  }
+
+  private view(session: FakeSession, prompt: FakePrompt): FakePromptView {
+    return { content: prompt.content, actor: prompt.author, actorName: prompt.actorName, promptId: prompt.id, sessionId: session.ref.sessionId, labels: session.labels };
+  }
+
+  /**
+   * Manual mode: end the processing prompt of a session with this text, or with the `answer` (null: it fails). An
+   * answer that calls the output tools ends the turn when the returned promise settles.
+   */
+  finish(sessionId: string, text?: string | null): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    const prompt = session?.prompts.find((entry) => entry.status === "processing" && !entry.final);
+    if (!session || !prompt) throw new Error(`the fake session "${sessionId}" has no processing prompt`);
+    return this.end(session, prompt, text);
+  }
+
+  /** Manual mode: activity in the session (a tool call that moves on), without the end of the turn. */
+  touch(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error(`no fake session "${sessionId}"`);
+    this.log(session, "item.upsert", undefined, { item: { kind: "tool_call", id: `touch_${session.events.length}`, name: "bash", status: "running" } });
+  }
+
+  /** The session is gone (its sandbox was lost): every call for it is a 404. */
+  lose(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    for (const prompt of session?.prompts ?? []) clearTimeout(prompt.timer);
+    this.sessions.delete(sessionId);
+  }
+
+  private end(session: FakeSession, prompt: FakePrompt, given?: string | null): Promise<void> {
+    const text = given !== undefined ? given : this.answer(this.view(session, prompt));
+    if (text instanceof Promise) {
+      // The answer calls the output tools first; the turn may be interrupted in the meantime.
+      return text.then(
+        (value) => this.complete(session, prompt, value),
+        () => this.complete(session, prompt, null),
+      );
+    }
+    this.complete(session, prompt, text);
+    return Promise.resolve();
+  }
+
+  private complete(session: FakeSession, prompt: FakePrompt, text: string | null) {
+    if (prompt.final || !this.sessions.has(session.ref.sessionId)) return;
+    const read = { kind: "tool_call", id: `t_${prompt.id}`, name: "read", detail: { type: "read", path: "README.md" } };
+    {
+      if (text === null) {
+        this.upsert(session, { ...read, status: "failed", error: "the fake turn failed" }, prompt.id);
+        prompt.final = "failed";
+        prompt.error = "the fake turn failed";
+        this.log(session, "prompt.failed", undefined, { promptId: prompt.id, error: "the fake turn failed" });
+      } else {
+        this.upsert(session, { ...read, status: "completed" }, prompt.id);
+        this.upsert(session, { kind: "assistant_message", id: `a_${prompt.id}`, text }, prompt.id);
+        prompt.final = "completed";
+        this.log(session, "prompt.completed", undefined, { promptId: prompt.id });
+      }
+      this.changed(session);
+      this.dispatch(session);
+    }
+  }
+
+  async cancelPrompt(input: ReadInput & { promptId: string; actor: string }): Promise<void> {
+    const session = this.session(input.identity, input.sessionId);
+    const prompt = session.prompts.find((entry) => entry.id === input.promptId);
+    if (!prompt) throw new SandError(404, "no such prompt");
+    if (prompt.status !== "queued" || prompt.final) throw new SandError(409, "the prompt is not in the queue");
+    prompt.final = "canceled";
+    this.log(session, "prompt.cancelled", input.actor, { promptId: prompt.id });
+    this.changed(session);
+  }
+
+  async archiveSession(input: ReadInput & { actor: string }): Promise<void> {
+    const session = this.session(input.identity, input.sessionId);
+    session.archived = true;
+    this.log(session, "session.archived", input.actor, {});
+  }
+
+  /** The sandboxes that were deleted, with the actor of each delete, in order. */
+  readonly sandboxDeletes: { sandboxId: string; actor: string }[] = [];
+  /** Tries of `deleteSandbox` so far, also the failed ones. */
+  deleteTries = 0;
+  /** The next this many deletes fail with 503 (Sand down). */
+  failDeletes = 0;
+
+  async deleteSandbox(input: { identity: string; sandboxId: string; actor: string }): Promise<void> {
+    this.checkIdentity(input.identity);
+    this.checkActor(input.actor);
+    this.deleteTries += 1;
+    if (this.failDeletes > 0) {
+      this.failDeletes -= 1;
+      throw new SandError(503, "Sand is not there");
+    }
+    const owned = [...this.sessions.values()].some((session) => session.identity === input.identity && session.ref.sandboxId === input.sandboxId);
+    if (!owned || this.sandboxDeletes.some((entry) => entry.sandboxId === input.sandboxId)) throw new SandError(404, "no such sandbox");
+    this.sandboxDeletes.push({ sandboxId: input.sandboxId, actor: input.actor });
+  }
+
+  async interrupt(input: InterruptInput): Promise<{ interrupted: true }> {
+    const session = this.session(input.identity, input.sessionId);
+    const prompt = session.prompts.find((entry) => entry.status === "processing" && !entry.final);
+    if (!prompt) throw new SandError(409, "there is no processing prompt to interrupt without a connected bridge");
+    clearTimeout(prompt.timer);
+    prompt.final = "canceled";
+    for (const entry of session.items.values()) {
+      const item = entry.item as { kind: string; status?: string };
+      if (entry.promptId === prompt.id && item.kind === "tool_call" && item.status === "running") {
+        this.upsert(session, { ...entry.item, status: "canceled" }, prompt.id);
+      }
+    }
+    this.log(session, "prompt.interrupted", input.actor, { promptId: prompt.id });
+    this.changed(session);
+    this.dispatch(session);
+    return { interrupted: true };
+  }
+
+  async createSession(input: CreateSessionInput): Promise<SandSessionRef> {
+    this.checkIdentity(input.identity);
+    this.checkActor(input.actor);
+    const key = `${input.identity}/${input.clientRequestId}`;
+    const found = this.creates.get(key);
+    if (found) return found;
+    const n = this.next++;
+    const ref = { sandboxId: `sbx-${n}`, sessionId: `ses-${n}` };
+    const session: FakeSession = {
+      identity: input.identity,
+      ref,
+      title: input.title,
+      labels: input.labels,
+      switchboardProfile: input.switchboardProfile,
+      instructions: input.instructions,
+      mcp: input.mcp,
+      model: input.model,
+      limits: input.limits,
+      policy: input.policy,
+      archived: false,
+      events: [],
+      items: new Map(),
+      prompts: [],
+      receipts: new Map(),
+      listeners: new Set(),
+    };
+    this.log(session, "session.created", input.actor, { title: input.title, owner: `agent:${input.identity}` });
+    this.sessions.set(ref.sessionId, session);
+    this.creates.set(key, ref);
+    return ref;
+  }
+
+  async sendPrompt(input: SendPromptInput) {
+    this.checkActor(input.actor);
+    const session = this.session(input.identity, input.sessionId);
+    const found = session.receipts.get(input.clientRequestId);
+    if (found) return { promptId: found };
+    const promptId = `prm-${this.next++}`;
+    session.receipts.set(input.clientRequestId, promptId);
+    session.prompts.push({
+      id: promptId,
+      author: input.actor,
+      actorName: input.actorName ?? null,
+      content: input.content,
+      status: "queued",
+      createdAt: new Date().toISOString(),
+      final: null,
+    });
+    this.log(session, "prompt.queued", input.actor, { promptId, content: input.content });
+    this.changed(session);
+    this.dispatch(session);
+    return { promptId };
+  }
+
+  async transcript(input: ReadInput & { after: number }): Promise<SandTranscript> {
+    const session = this.session(input.identity, input.sessionId);
+    const items = [...session.items.values()].filter((entry) => entry.lastSeq > input.after).sort((a, b) => a.lastSeq - b.lastSeq);
+    const open = session.prompts.filter((prompt) => !prompt.final).map(({ id, author, content, status, createdAt }) => ({ id, author, content, status, createdAt }));
+    const last = session.prompts.at(-1);
+    return {
+      items: items.map((entry) => ({ ...entry })),
+      open,
+      failedPromptId: last?.final === "failed" ? last.id : null,
+      failureError: last?.final === "failed" ? (last.error ?? null) : null,
+      sessionStatus: open.some((prompt) => prompt.status === "processing") ? "running" : "idle",
+      lastSeq: session.events.length,
+    };
+  }
+
+  async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
+    const session = this.session(input.identity, input.sessionId);
+    const prompt = session.prompts.find((entry) => entry.id === input.promptId);
+    if (!prompt) throw new SandError(404, "no such prompt");
+    const status = (): PromptWaitStatus =>
+      prompt.final === "completed" ? "done" : prompt.final === "failed" ? "failed" : prompt.final === "canceled" ? "interrupted" : "running";
+    if (prompt.final || input.timeoutSeconds <= 0) return { status: status() };
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        session.listeners.delete(check);
+        input.signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const check = () => {
+        if (prompt.final) done();
+      };
+      const timer = setTimeout(done, Math.min(input.timeoutSeconds, 25) * 1000);
+      session.listeners.add(check);
+      input.signal?.addEventListener("abort", done, { once: true });
+    });
+    return { status: status() };
+  }
+
+  async events(input: ReadInput & { after: number }) {
+    const session = this.session(input.identity, input.sessionId);
+    const events = session.events.filter((event) => event.seq > input.after);
+    return { events, cursor: session.events.length };
+  }
+}
+
+// ------------------------------------------------------------------ the HTTP client
+
+/** Gives an app-only access token for Sand's API. */
+export type TokenProvider = () => Promise<string>;
+
+/**
+ * A token from a managed identity (or the Azure CLI on a computer) through `@azure/identity`, for the audience
+ * `<audience>/.default`. Set `AZURE_CLIENT_ID` for a user-assigned managed identity.
+ */
+export async function azureTokenProvider(audience: string): Promise<TokenProvider> {
+  const { DefaultAzureCredential } = await import("@azure/identity");
+  const credential = new DefaultAzureCredential();
+  const scope = `${audience.replace(/\/+$/, "")}/.default`;
+  let cached: { token: string; until: number } | null = null;
+  return async () => {
+    if (cached && Date.now() < cached.until) return cached.token;
+    const token = await credential.getToken(scope);
+    if (!token) throw new SandError(401, `no token for the audience "${audience}"`);
+    // Get a new token 5 minutes before the end.
+    cached = { token: token.token, until: token.expiresOnTimestamp - 5 * 60_000 };
+    return token.token;
+  };
+}
+
+export interface HttpSandOptions {
+  /** Sand's API, for example `https://sand.example.com`. */
+  baseUrl: string;
+  token: TokenProvider;
+  /** The harness of new sessions. Default `claude`. */
+  harness?: string;
+  /** The model of new sessions (`<provider>/<model>`). Default: Sand's default for the owner. */
+  model?: string;
+  /** The cloud backend of Sand. Default `cloud`. */
+  backend?: string;
+  fetch?: typeof fetch;
+  /** The time of one call, except the long poll. Default 30 s. */
+  timeoutMs?: number;
+}
+
+interface SandSessionAnswer {
+  session: { id: string; currentSandboxId?: string | null };
+  sandbox?: { sandboxId?: string };
+}
+
+interface SandSnapshot {
+  session: { status: string; lastSeq: number };
+  queue?: { id: string; author: string; content: string; status: string; createdAt: string }[];
+  failure?: { promptId: string; error?: string } | null;
+  lastSeq?: number;
+}
+
+/** The HTTP client of Sand's host contract (sand `docs/agent-host.md`, section 11). */
+export class HttpSandClient implements SandClient {
+  private readonly baseUrl: string;
+  private readonly fetcher: typeof fetch;
+
+  constructor(private readonly options: HttpSandOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.fetcher = options.fetch ?? fetch;
+  }
+
+  private async call<T>(
+    method: string,
+    path: string,
+    who: { identity: string; actor?: string; actorName?: string | null },
+    body?: unknown,
+    extra: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${await this.options.token()}`,
+      accept: "application/json",
+      "x-sand-owner": `agent:${who.identity}`,
+    };
+    if (who.actor) headers["x-sand-actor"] = who.actor;
+    // A header value is ASCII: send the name URI-encoded when it is not.
+    if (who.actor && who.actorName) {
+      const name = who.actorName.slice(0, 200);
+      headers["x-sand-actor-name"] = /^[\x20-\x7e]*$/.test(name) ? name : encodeURIComponent(name).slice(0, 200);
+    }
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const timeout = AbortSignal.timeout(extra.timeoutMs ?? this.options.timeoutMs ?? 30_000);
+    const signal = extra.signal ? AbortSignal.any([timeout, extra.signal]) : timeout;
+    let response: Response;
+    try {
+      response = await this.fetcher(`${this.baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+    } catch (cause) {
+      throw new SandError(503, `cannot reach Sand: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    const text = await response.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      const message = (data as { error?: { message?: string; code?: string } } | null)?.error;
+      throw new SandError(response.status, message?.message ?? (text.slice(0, 300) || response.statusText));
+    }
+    return data as T;
+  }
+
+  private sessionPath(sessionId: string, rest = "") {
+    return `/v1/sessions/${encodeURIComponent(sessionId)}${rest}`;
+  }
+
+  async createSession(input: CreateSessionInput): Promise<SandSessionRef> {
+    const answer = await this.call<SandSessionAnswer>("POST", "/v1/sessions", input, {
+      harness: this.options.harness ?? "omp",
+      backend: this.options.backend ?? "cloud",
+      sandbox: { new: {} },
+      title: input.title.slice(0, 200),
+      labels: input.labels,
+      clientRequestId: input.clientRequestId,
+      ...(input.model ?? this.options.model ? { model: input.model ?? this.options.model } : {}),
+      ...(input.limits ? { limits: input.limits } : {}),
+      ...(input.instructions ? { instructions: input.instructions } : {}),
+      ...(input.mcp && Object.keys(input.mcp.servers).length ? { mcp: input.mcp } : {}),
+      ...(input.policy ? { policy: input.policy } : {}),
+    });
+    if (!answer?.session?.id) throw new SandError(502, "Sand gave no session ID");
+    return { sessionId: answer.session.id, sandboxId: answer.session.currentSandboxId ?? answer.sandbox?.sandboxId ?? "" };
+  }
+
+  async sendPrompt(input: SendPromptInput): Promise<{ promptId: string }> {
+    const answer = await this.call<{ prompt: { id: string } }>("POST", this.sessionPath(input.sessionId, "/prompts"), input, {
+      clientRequestId: input.clientRequestId,
+      content: input.content,
+    });
+    if (!answer?.prompt?.id) throw new SandError(502, "Sand gave no prompt ID");
+    return { promptId: answer.prompt.id };
+  }
+
+  async transcript(input: ReadInput & { after: number }): Promise<SandTranscript> {
+    const [snapshot, page] = await Promise.all([
+      this.call<SandSnapshot>("GET", this.sessionPath(input.sessionId), input),
+      this.call<{ items: SandStoredItem[] }>("GET", this.sessionPath(input.sessionId, `/items?after=${input.after}&limit=500`), input),
+    ]);
+    // Filter here too: a Sand without `after` gives the last items.
+    const items = (page?.items ?? []).filter((entry) => entry.lastSeq > input.after).sort((a, b) => a.lastSeq - b.lastSeq);
+    const open = (snapshot.queue ?? [])
+      .filter((prompt) => prompt.status === "queued" || prompt.status === "processing")
+      .map((prompt) => ({ id: prompt.id, author: prompt.author, content: prompt.content, status: prompt.status as SandOpenPrompt["status"], createdAt: prompt.createdAt }));
+    const lastSeq = Math.max(snapshot.lastSeq ?? snapshot.session.lastSeq ?? 0, ...items.map((entry) => entry.lastSeq));
+    return {
+      items,
+      open,
+      failedPromptId: snapshot.failure?.promptId ?? null,
+      failureError: snapshot.failure?.error ?? null,
+      sessionStatus: snapshot.session.status,
+      lastSeq,
+    };
+  }
+
+  async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
+    const seconds = Math.max(0, Math.min(25, Math.floor(input.timeoutSeconds)));
+    const answer = await this.call<{ status: PromptWaitStatus }>(
+      "GET",
+      this.sessionPath(input.sessionId, `/prompts/${encodeURIComponent(input.promptId)}/wait?timeout=${seconds}`),
+      input,
+      undefined,
+      { timeoutMs: (seconds + 10) * 1000, signal: input.signal },
+    );
+    return { status: answer.status };
+  }
+
+  async interrupt(input: InterruptInput): Promise<{ interrupted: true }> {
+    // Sand answers { commandId } when the harness gets the interrupt, or { interrupted: true, reason: "bridge_lost" }.
+    await this.call<unknown>("POST", this.sessionPath(input.sessionId, "/interrupt"), input, { clientRequestId: input.clientRequestId });
+    return { interrupted: true };
+  }
+
+  async cancelPrompt(input: ReadInput & { promptId: string; actor: string }): Promise<void> {
+    await this.call<unknown>("DELETE", this.sessionPath(input.sessionId, `/prompts/${encodeURIComponent(input.promptId)}`), input);
+  }
+
+  async archiveSession(input: ReadInput & { actor: string }): Promise<void> {
+    await this.call<unknown>("PATCH", this.sessionPath(input.sessionId), input, { archived: true });
+  }
+
+  async deleteSandbox(input: { identity: string; sandboxId: string; actor: string }): Promise<void> {
+    await this.call<unknown>("DELETE", `/v1/sandboxes/${encodeURIComponent(input.sandboxId)}`, input);
+  }
+
+  /** Phase 1: Sand's host contract has no event list; the transcript items stand in for it. */
+  async events(input: ReadInput & { after: number }) {
+    const transcript = await this.transcript(input);
+    return {
+      events: transcript.items.map((entry) => ({ seq: entry.lastSeq, type: "item.upsert", data: { item: entry.item, promptId: entry.promptId } })),
+      cursor: transcript.lastSeq,
+    };
+  }
+}

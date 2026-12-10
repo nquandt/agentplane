@@ -1,0 +1,254 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { createApi } from "../src/api.ts";
+import { devAuthenticator } from "../src/auth.ts";
+import { loadRegistry } from "../src/registry/load.ts";
+import { HttpSandClient, SandError } from "../src/sand.ts";
+import { ConversationStore } from "../src/store.ts";
+import { EXAMPLE, PERSON, LAB_TEAM } from "./helpers.ts";
+
+/** A small Sand with the answer shapes of sand `src/control/sessions/api.ts` (section 11 of docs/agent-host.md). */
+interface Seen {
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: any;
+}
+const seen: Seen[] = [];
+let seq = 0;
+const receipts = new Map<string, any>();
+const items: { item: any; firstSeq: number; lastSeq: number; promptId: string | null }[] = [];
+const prompts: { id: string; author: string; content: string; status: string; createdAt: string; clientRequestId: string }[] = [];
+let refuse: number | null = null;
+
+function finish(promptId: string, text: string) {
+  const prompt = prompts.find((entry) => entry.id === promptId)!;
+  prompt.status = "completed";
+  seq += 1;
+  items.push({ item: { kind: "tool_call", id: `tc_${promptId}`, name: "Read", status: "completed", detail: { type: "read", path: "a" } }, firstSeq: seq, lastSeq: seq, promptId });
+  seq += 1;
+  items.push({ item: { kind: "assistant_message", id: `am_${promptId}`, text }, firstSeq: seq, lastSeq: seq, promptId });
+  seq += 1;
+}
+
+const server = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  fetch: async (request) => {
+    const url = new URL(request.url);
+    const text = await request.text();
+    seen.push({ method: request.method, path: url.pathname + url.search, headers: Object.fromEntries(request.headers), body: text ? JSON.parse(text) : undefined });
+    if (refuse) return Response.json({ error: { code: "forbidden", message: "the identity is not in the list of this host" } }, { status: refuse });
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (request.method === "POST" && url.pathname === "/v1/sessions") {
+      const body = JSON.parse(text);
+      const found = receipts.get(body.clientRequestId);
+      if (found) return Response.json(found, { status: 201 });
+      seq += 1;
+      const answer = { session: { id: "ses_1", currentSandboxId: "sbx_1", status: "starting", lastSeq: seq, title: body.title }, sandbox: { sandboxId: "sbx_1", name: "x" } };
+      receipts.set(body.clientRequestId, answer);
+      return Response.json(answer, { status: 201 });
+    }
+    if (parts[1] === "sessions" && parts[2] === "ses_1") {
+      if (parts.length === 3) {
+        const queue = prompts.filter((prompt) => prompt.status === "queued" || prompt.status === "processing");
+        const last = prompts.at(-1);
+        return Response.json({
+          session: { id: "ses_1", status: queue.length ? "running" : "idle", lastSeq: seq },
+          queue,
+          items: [],
+          failure: last?.status === "failed" ? { promptId: last.id, content: last.content, error: "model overloaded", recovery: "" } : null,
+          lastSeq: seq,
+        });
+      }
+      if (parts[3] === "items") {
+        const after = Number(url.searchParams.get("after") ?? 0);
+        return Response.json({ items: items.filter((entry) => entry.lastSeq > after) });
+      }
+      if (parts[3] === "prompts" && request.method === "POST") {
+        const body = JSON.parse(text);
+        const found = prompts.find((prompt) => prompt.clientRequestId === body.clientRequestId);
+        if (found) return Response.json({ prompt: found }, { status: 200 });
+        const id = `p${prompts.length + 1}`;
+        const author = request.headers.get("x-sand-actor")!;
+        const processing = prompts.some((prompt) => prompt.status === "processing");
+        const prompt = { id, author, content: body.content, status: processing ? "queued" : "processing", createdAt: new Date().toISOString(), clientRequestId: body.clientRequestId };
+        prompts.push(prompt);
+        if (!processing) {
+          seq += 1;
+          items.push({ item: { kind: "user_message", id: `u_${id}`, text: body.content, author, promptId: id }, firstSeq: seq, lastSeq: seq, promptId: id });
+        }
+        return Response.json({ prompt }, { status: 202 });
+      }
+      if (parts[3] === "interrupt" && request.method === "POST") {
+        const processing = prompts.find((prompt) => prompt.status === "processing");
+        if (!processing) return Response.json({ error: { code: "no_bridge", message: "there is no processing prompt to interrupt without a connected bridge" } }, { status: 409 });
+        processing.status = "canceled";
+        return Response.json({ commandId: "cmd_1" });
+      }
+      if (parts[3] === "prompts" && parts[5] === "wait") {
+        const prompt = prompts.find((entry) => entry.id === parts[4]);
+        if (!prompt) return Response.json({ error: { code: "not_found", message: "no such prompt" } }, { status: 404 });
+        const status = prompt.status === "completed" ? "done" : prompt.status === "failed" ? "failed" : "running";
+        return Response.json({ status, prompt, bridge: true, sessionStatus: "running" });
+      }
+    }
+    if (request.method === "DELETE" && url.pathname === "/v1/sandboxes/sbx_1") return Response.json({ revoked: 1 });
+    return Response.json({ error: { code: "not_found", message: "no such path" } }, { status: 404 });
+  },
+});
+afterAll(() => server.stop(true));
+
+const { registry } = loadRegistry(EXAMPLE);
+const ADA = `user:${PERSON}`;
+let client: HttpSandClient;
+
+beforeEach(() => {
+  seen.length = 0;
+  items.length = 0;
+  prompts.length = 0;
+  receipts.clear();
+  seq = 0;
+  refuse = null;
+  client = new HttpSandClient({ baseUrl: `http://127.0.0.1:${server.port}/`, token: async () => "test-token", model: "anthropic/claude-x" });
+});
+
+describe("HttpSandClient", () => {
+  test("create session: the path, the body and the host headers", async () => {
+    const ref = await client.createSession({
+      identity: "lab-dev",
+      actor: ADA,
+      actorName: "Ada Lab",
+      title: "Chat with Lab",
+      labels: { "agentplane.agent": "lab" },
+      switchboardProfile: "reviewer",
+      instructions: "You are the agent.",
+      mcp: { servers: { default: { gateway: "default", tools: ["github__*", "ado__*"] } } },
+      policy: { git: "push-branch", branchPrefix: "agent/lab/", pullRequest: "draft" },
+      clientRequestId: "ap-0123456789",
+    });
+    expect(ref).toEqual({ sessionId: "ses_1", sandboxId: "sbx_1" });
+    const [call] = seen;
+    expect(call!.method).toBe("POST");
+    expect(call!.path).toBe("/v1/sessions");
+    expect(call!.headers).toMatchObject({
+      authorization: "Bearer test-token",
+      "x-sand-owner": "agent:lab-dev",
+      "x-sand-actor": ADA,
+      "x-sand-actor-name": "Ada Lab",
+    });
+    expect(call!.body).toEqual({
+      harness: "omp",
+      backend: "cloud",
+      sandbox: { new: {} },
+      title: "Chat with Lab",
+      labels: { "agentplane.agent": "lab" },
+      clientRequestId: "ap-0123456789",
+      model: "anthropic/claude-x",
+      instructions: "You are the agent.",
+      mcp: { servers: { default: { gateway: "default", tools: ["github__*", "ado__*"] } } },
+      policy: { git: "push-branch", branchPrefix: "agent/lab/", pullRequest: "draft" },
+    });
+    // switchboardProfile is not a field of Sand's API.
+    expect(call!.body).not.toHaveProperty("switchboardProfile");
+  });
+
+  test("no instructions and no MCP servers: the fields are not sent", async () => {
+    await client.createSession({ identity: "lab-dev", actor: ADA, title: "t", labels: {}, clientRequestId: "ap-0123456789" });
+    expect(seen[0]!.body).not.toHaveProperty("instructions");
+    expect(seen[0]!.body).not.toHaveProperty("mcp");
+    expect(seen[0]!.body).not.toHaveProperty("policy");
+  });
+
+  test("a name that is not ASCII is sent URI-encoded", async () => {
+    await client.createSession({ identity: "lab-dev", actor: ADA, actorName: "Åda", title: "t", labels: {}, clientRequestId: "ap-0123456789" });
+    expect(seen[0]!.headers["x-sand-actor-name"]).toBe("%C3%85da");
+  });
+
+  test("prompt, transcript and wait", async () => {
+    await client.createSession({ identity: "lab-dev", actor: ADA, title: "t", labels: {}, clientRequestId: "ap-0123456789" });
+    const { promptId } = await client.sendPrompt({ identity: "lab-dev", sessionId: "ses_1", actor: ADA, content: "hi", clientRequestId: "ap-aaaaaaaaaa" });
+    expect(seen.at(-1)).toMatchObject({ method: "POST", path: "/v1/sessions/ses_1/prompts", body: { clientRequestId: "ap-aaaaaaaaaa", content: "hi" } });
+    expect((await client.waitPrompt({ identity: "lab-dev", sessionId: "ses_1", promptId, timeoutSeconds: 3 })).status).toBe("running");
+    expect(seen.at(-1)!.path).toBe(`/v1/sessions/ses_1/prompts/${promptId}/wait?timeout=3`);
+    finish(promptId, "**done**");
+    const transcript = await client.transcript({ identity: "lab-dev", sessionId: "ses_1", after: 0 });
+    expect(seen.map((entry) => entry.path).slice(-2).sort()).toEqual(["/v1/sessions/ses_1", "/v1/sessions/ses_1/items?after=0&limit=500"]);
+    expect(transcript.items.map((entry) => entry.item.kind)).toEqual(["user_message", "tool_call", "assistant_message"]);
+    expect(transcript.open).toEqual([]);
+    expect(transcript.lastSeq).toBe(seq);
+  });
+
+  test("interrupt: the path, the body and the actor; Sand's 409 when no prompt runs", async () => {
+    await client.createSession({ identity: "lab-dev", actor: ADA, title: "t", labels: {}, clientRequestId: "ap-0123456789" });
+    await client.sendPrompt({ identity: "lab-dev", sessionId: "ses_1", actor: ADA, content: "hi", clientRequestId: "ap-aaaaaaaaaa" });
+    expect(await client.interrupt({ identity: "lab-dev", sessionId: "ses_1", actor: ADA, actorName: "Ada Lab", clientRequestId: "ap-bbbbbbbbbb" })).toEqual({ interrupted: true });
+    expect(seen.at(-1)).toMatchObject({ method: "POST", path: "/v1/sessions/ses_1/interrupt", body: { clientRequestId: "ap-bbbbbbbbbb" } });
+    expect(seen.at(-1)!.headers).toMatchObject({ "x-sand-owner": "agent:lab-dev", "x-sand-actor": ADA, "x-sand-actor-name": "Ada Lab" });
+    const error = await client.interrupt({ identity: "lab-dev", sessionId: "ses_1", actor: ADA, clientRequestId: "ap-cccccccccc" }).catch((cause) => cause);
+    expect(error).toBeInstanceOf(SandError);
+    expect(error.status).toBe(409);
+  });
+
+  test("delete sandbox: the path, the owner and the actor; Sand's 404 when it is gone", async () => {
+    await client.deleteSandbox({ identity: "footing-dev", sandboxId: "sbx_1", actor: "agent:footing-dev" });
+    expect(seen.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/sandboxes/sbx_1", body: undefined });
+    expect(seen.at(-1)!.headers).toMatchObject({ "x-sand-owner": "agent:footing-dev", "x-sand-actor": "agent:footing-dev" });
+    const error = await client.deleteSandbox({ identity: "footing-dev", sandboxId: "sbx_2", actor: "agent:footing-dev" }).catch((cause) => cause);
+    expect(error).toBeInstanceOf(SandError);
+    expect(error.status).toBe(404);
+  });
+
+  test("a failed prompt: the transcript has Sand's error", async () => {
+    await client.createSession({ identity: "lab-dev", actor: ADA, title: "t", labels: {}, clientRequestId: "ap-0123456789" });
+    const { promptId } = await client.sendPrompt({ identity: "lab-dev", sessionId: "ses_1", actor: ADA, content: "hi", clientRequestId: "ap-aaaaaaaaaa" });
+    prompts.find((prompt) => prompt.id === promptId)!.status = "failed";
+    const transcript = await client.transcript({ identity: "lab-dev", sessionId: "ses_1", after: 0 });
+    expect(transcript).toMatchObject({ failedPromptId: promptId, failureError: "model overloaded" });
+  });
+
+  test("a refusal is a SandError with Sand's message", async () => {
+    refuse = 403;
+    const error = await client.createSession({ identity: "x", actor: ADA, title: "t", labels: {}, clientRequestId: "ap-0123456789" }).catch((cause) => cause);
+    expect(error).toBeInstanceOf(SandError);
+    expect(error.status).toBe(403);
+    expect(error.message).toContain("not in the list");
+  });
+});
+
+describe("the chat API on HttpSandClient", () => {
+  test("a chat: Sand's items become messages; tool calls are skipped", async () => {
+    const store = new ConversationStore();
+    const api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand: client, environment: "dev" } });
+    const headers = { "x-agentplane-principal": ADA, "x-agentplane-name": "Ada Lab", "x-agentplane-groups": LAB_TEAM, "content-type": "application/json" };
+    const created = await api(new Request("http://local/v1/chats", { method: "POST", headers, body: JSON.stringify({ agentId: "lab", content: "Stock of 42?", clientRequestId: "c1" }) }));
+    expect(created.status).toBe(201);
+    const { conversation } = (await created.json()) as any;
+    expect(seen.find((entry) => entry.path === "/v1/sessions")!.body.labels).toEqual({ "agentplane.agent": "lab", "agentplane.kind": "chat", "agentplane.persona": "reviewer" });
+    finish(prompts[0]!.id, "There are **12**.");
+
+    const read = await api(new Request(`http://local/v1/conversations/${conversation.id}/messages?wait=2`, { headers }));
+    const page = (await read.json()) as any;
+    expect(page.messages.map((m: any) => [m.author.kind, m.author.name ?? m.author.displayName, m.text, m.status])).toEqual([
+      ["person", "Ada Lab", "Stock of 42?", "done"],
+      ["agent", "Lab", "There are **12**.", undefined],
+    ]);
+    expect(page.messages[0].id).toBe(`u_${prompts[0]!.id}`);
+    expect(page.conversation.status).toBe("idle");
+    expect(page.cursor).toBe(seq);
+    // Every call names the owner; the reads name the reader.
+    expect(seen.every((entry) => entry.headers["x-sand-owner"] === "agent:lab-dev" && entry.headers["x-sand-actor"] === ADA)).toBe(true);
+  });
+
+  test("a Sand refusal is a 502", async () => {
+    refuse = 403;
+    const api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store: new ConversationStore(), sand: client, environment: "dev" } });
+    const response = await api(
+      new Request("http://local/v1/chats", {
+        method: "POST",
+        headers: { "x-agentplane-principal": ADA, "x-agentplane-groups": LAB_TEAM, "content-type": "application/json" },
+        body: JSON.stringify({ agentId: "lab", content: "x", clientRequestId: "c1" }),
+      }),
+    );
+    expect(response.status).toBe(502);
+  });
+});

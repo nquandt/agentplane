@@ -1,0 +1,259 @@
+# Changelog
+
+## Unreleased
+
+- Release: every job runs on a GitHub-hosted runner (`ubuntu-24.04`), the deploy too: az comes with the runner (no
+  install step) and signs in with OIDC (`azure/login`). A new job `test` runs the typecheck and the tests before the
+  image; the deploy runs no tests. All actions are pinned by commit SHA, the checkouts keep no credentials, and the
+  tag reaches the scripts only through `env:`. The Azure identifiers and `PLATFORM_DASHBOARD_*` are read from
+  environment secrets of the same name (masked in the logs), with the environment variables as the fallback.
+- CI: `ubuntu-24.04`, `permissions: contents: read`, actions pinned by SHA, no persisted credentials.
+- Examples: the team agent is now `lab` (a lab with samples, a scheduler API and instrument bookings);
+  the mock server's chats, the tests and the screenshots in `web/docs` follow. Example e-mail addresses use
+  `example.com`.
+- `SECURITY.md`: report a vulnerability through GitHub's private vulnerability reporting.
+
+
+## 0.9.1 (2026-12-09)
+
+- Deploy: `scripts/deploy.ts` has no POC defaults any more. The profile (`--config <file>`) is required and has the
+  tenant's values; a missing required field (`resourceGroup`, `location`, `tenantId`, `clientId`, `sandUrl`,
+  `sandAudience`) stops the deploy before any change and names the field. `examples/deploy-profile.json` has every
+  field. The release workflow reads the POC's profile from the secret `AGENTPLANE_POC_PROFILE` of the environment
+  `poc` (its resource group too, for the registry cleanup and the dashboard registration).
+- Deploy: two new profile fields reach the container: `runSandboxCleanup` (`AGENTPLANE_RUN_SANDBOX_CLEANUP`, `delete`
+  or `keep`) and `webhooks` (`AGENTPLANE_WEBHOOKS`, checked as the app checks it; no secret). A webhook caller's
+  `secretEnv` is read from the deploy's environment and given to the app as a container app secret.
+- README: "A deploy by hand, without CI (`--build local`)" with the profile fields; a 0.9.x row in the compatibility
+  table.
+
+## 0.9.0 (2026-12-09)
+
+- A run deletes its Sand sandbox at its end (`succeeded`, `failed`, `cancelled`, `timed_out`; owner decision
+  2026-12-09; docs/runs.md, "The end of a run"). Until now the session was only archived, and the sandbox ran on until
+  Sand's idle stop. Agent Plane stores the outputs first, archives the session, then calls `DELETE /v1/sandboxes/<id>`
+  as the run's actor (`agent:<identity>` for a service). A run that can still resume keeps its sandbox. A failed
+  delete does not change the run: the run record has `sandboxCleanup: "failed"` (and the error), and the sweep tries
+  again, 5 tries in all. `AGENTPLANE_RUN_SANDBOX_CLEANUP=keep` keeps the sandboxes for debugging (default `delete`).
+  Chat sessions do not change.
+- Deploy: the image is built by GitHub Actions, not by an ACR Task (`az acr build`; Task time is billed). The workflow
+  `release.yml` has a new job `image` on a GitHub-hosted runner (the drover runner has no Docker engine): the same
+  environment `poc` and identity, `az acr login`, then `docker/build-push-action` for linux/amd64 with the GitHub
+  Actions cache; it pushes `agentplane:<tag>` when the tag is not in the registry. `scripts/deploy.ts` builds nothing:
+  a missing image stops it with the two ways to get it (the workflow, or the new `--build local`, which builds with the
+  local `docker buildx` and pushes). Before the deploy the workflow deletes old images (`scripts/registry-cleanup.ts`,
+  unit tests): it keeps the newest 10 version tags, the tag being deployed and the live image.
+
+## 0.8.1 (2026-12-09)
+
+- Fix: a service's run failed at once with `internal` (Sand refused the run: the header x-sand-actor must be
+  "user:<object ID>" or "agent:<id>"). Agent Plane sent the caller `service:<app ID>` as `x-sand-actor`; a
+  service's run now acts in Sand as its agent (`agent:<identity>`), with the service as `x-sand-actor-name`. The fake
+  Sand checks the actor as Sand does.
+
+## 0.8.0 (2026-12-09)
+
+- Deploy: the run settings `AGENTPLANE_RUN_TOOLS_GATEWAY=agentplane`, `AGENTPLANE_RUN_TOOLS_CALLER=service:<Sand's
+  managed identity>` and `AGENTPLANE_SAND_SESSION_LIMITS=1` in `infra/main.bicep` (profile `runToolsGateway`,
+  `runToolsCaller`, `sandSessionLimits`). Needs Sand 0.23.0 (`requires` of `GET /v1/version`).
+- Capabilities and the session policy (platform ADR 0013 "Capabilities", Sand R-15; docs/runs.md): `capabilities`
+  (`git`: none, read, push-branch; `pullRequest`: none, draft, open; default read and none) on the agent and on each
+  run persona. Each run's session create sends `policy`, narrowed agent then persona (`push-branch` gets
+  `branchPrefix: agent/<agent>/`). A persona with `pullRequest: none` gets no pull-request MCP server. `agentplane
+  check` refuses a persona that widens its agent, and such a persona with a pull-request upstream.
+- The output tools go through Sand's relay of Agent Plane's host entry (R-12): `AGENTPLANE_RUN_TOOLS_GATEWAY` is the
+  host's service name (`agentplane`; the fake's default too), no `SAND_GATEWAYS` entry. A relayed call whose
+  `x-sand-principal` is not the run's identity is refused.
+- `agentplane check` refuses an agent identity that is also an invoking service (its sandbox could start runs as the
+  service), unless `sandDeniesAgentPlaneAudience: true` says that Sand refuses it Agent Plane's audience.
+- Run webhooks carry an Entra token (owner decision 2026-12-09; docs/runs.md, "Webhooks"): each `AGENTPLANE_WEBHOOKS`
+  entry needs `audience` (`api://<receiver app ID>`), and each try sends `Authorization: Bearer` with an app-only
+  token of Agent Plane's managed identity for it (cached until 5 minutes before it ends). A token failure is a failed
+  try on the same schedule. `secretEnv` is optional now: with it, the Standard Webhooks signature is a second check.
+  The docs say how a receiver sets Easy Auth (allowed application, an app role) and checks `X-MS-CLIENT-PRINCIPAL`.
+- Footing's Agent Run API conformance suite runs in CI against the fake Sand (`bun scripts/conformance.ts`; vendored
+  at a pinned Footing commit in `vendor/footing`, `bun run conformance`). The fake Sand's run agent sets the outputs
+  through the output tools (`/v1/run-tools/mcp`), adds the numbers for the `conformance` agent and keeps its cancel
+  run going until it is cancelled.
+- Webhooks, resume and retention for runs (nquandt/platform ADR 0013 amendments 7 and 8, steps c and d;
+  docs/runs.md, "Webhooks" and "The life of a run"):
+  - `callback.url` on `POST /v1/runs`: Standard Webhooks with a thin body `{id, status, updatedAt}`, signed with the
+    caller's secret, retried on a schedule (8 tries); only hosts registered for the caller (`AGENTPLANE_WEBHOOKS`).
+  - A sweep (`AGENTPLANE_RUN_SWEEP_SECONDS`, default 15) moves active runs on with no read and sends the webhooks.
+  - Resume: a failed turn, a stopped turn, a lost Sand session or 300 s with no Sand activity
+    (`AGENTPLANE_RUN_INACTIVITY_SECONDS`) resumes the run (status `resuming`), at most 2 times, with the outputs that
+    are set. A failed turn is no longer `failed` at once.
+  - `expiresAt` (7 days after the end, `AGENTPLANE_RUN_RETENTION_DAYS`), `updatedAt`, `callback` and `resumes` on a
+    run.
+- Output tools for runs (nquandt/platform ADR 0013 amendment 6, step b; docs/runs.md, "Output tools"): a setter
+  `set_<field>` for each output field and `get_outputs`, on an MCP endpoint `/v1/run-tools/mcp` that Sand reaches
+  as a gateway (`AGENTPLANE_RUN_TOOLS_GATEWAY`, `AGENTPLANE_RUN_TOOLS_CALLER`). Each turn end checks the whole
+  output; a hint goes out when it is not complete, and the run fails after `limits.hints` (default 3) hints with no
+  progress. A run gives `outputs`, `missing` and `invalid` in every state. Without the gateway, the last message is
+  read into the same outputs, with the same hints (it was one follow-up). `agentplane check` refuses an output schema
+  outside the portable subset (`additionalProperties: false`, property names that fit a tool name).
+- Typed runs, first cut (nquandt/platform ADR 0013, step a; docs/runs.md):
+  - Registry: `runPersonas` with an input schema, an output schema, a preamble, skills, `tools.mcp`, limits and
+    models; `agentplane check` checks the files, the schema subset, the grants and the size. `invoke.services`.
+  - API: `POST /v1/runs` (Idempotency-Key, 202, Location, Retry-After), `GET /v1/runs/{id}` (`?wait=` at most 25 s),
+    `POST /v1/runs/{id}/cancel`, `GET /v1/runs/{id}/artifacts/{name}` (404 for now),
+    `GET /v1/agents/{id}/personas/{persona}`, `GET /v1/openapi.json`. Errors are problem+json. The input is checked
+    (`invalid_input`); the output comes from the last message with one follow-up. A run moves on when it is read.
+  - Services: an app-only token with the app role `AgentPlane.Invoke` is `service:<app ID>`. The Entra role must be
+    added (docs/runs.md, "Services").
+  - `GET /v1/agents` gives `kind` for each persona, and `features`, `limits`, `defaultModel` for an agent with run
+    personas. The web app shows run personas as `run: <id>` and leaves them out of the new chat dialog.
+  - `AGENTPLANE_SAND_SESSION_LIMITS=1` sends `limits` to Sand (S5).
+- Deploy: `infra/main.bicep` declares the Azure resources and `scripts/deploy.ts` drives it (nquandt/platform
+  ADR 0010). It replaces `scripts/deploy-poc.sh`, with the same names and settings. `--dry-run` runs
+  `az deployment group what-if`. A release deploys only the app; `--base-only` (the owner) also deploys the base
+  resources and the AcrPull role assignment. No change to the app.
+
+## 0.7.2 (2026-12-05)
+
+- Fix: on a phone, "Start chat" in the new chat dialog stayed gray. The dialog put the focus on the members field,
+  so the agent cards were above the visible part, and no agent was selected. Now the only agent is selected when a
+  person can invoke one agent, and the footer says why the button is gray ("Select an agent above" or "Write a
+  message"). The dialog height uses `dvh`, so the mobile browser bars do not hide its footer.
+
+## 0.7.1 (2026-12-05)
+
+- Fix: `GET /v1/version` and the platform status gave the image tag (`v0.7.0`) as the version; they give `0.7.1` now,
+  as the other products do. The dashboard showed the registered `0.7.0` and a live `v0.7.0` as a different version.
+
+## 0.7.0 (2026-12-05)
+
+- Optional: Agent Plane's status for the platform dashboard (nquandt/platform ADR 0009). With `PLATFORM_STATUS_KEY`
+  and `PLATFORM_DASHBOARD_IDS`, `serve` answers the dashboard over iroh (ALPN `platform/status/1`, `src/status.ts`)
+  with its version, `requires` and two checks (the registry, Sand). Without them, or when the optional dependency
+  `@number0/iroh` cannot load, it is off and nothing changes. The release workflow registers each deploy when the
+  repository has `PLATFORM_DASHBOARD_URL`; the step never fails a release.
+
+## 0.6.0 (2026-12-05)
+
+- Threads where people talk: in a thread the agent answers only a message that mentions it, `@<agent ID>` or
+  `@<display name>` in any case (`src/mention.ts`; not inside an e-mail address such as `a@lab.example.com`). A message
+  with no mention starts no turn: Agent Plane stores it (new table `thread_messages`: author, time, text,
+  `clientRequestId`) and shows it in the thread, in order with the agent's messages. The next mention sends Sand one
+  prompt with the messages since the last prompt to the agent (author, time, text) and then the question, so the agent
+  keeps the context of the whole thread. A message with no mention while a turn runs is only stored; a mention while
+  a turn runs is a second prompt, as before. The first message of a new thread goes to the agent (the web app starts
+  a thread with an @mention). Chats are unchanged: every message goes to the agent. docs/api.md, "Threads: the agent
+  answers when mentioned".
+- A thread's session instructions end with a note: several people talk in the thread, and the agent sees only the
+  messages that mention it, with the earlier messages in the prompt. `agentplane check` counts the note in the
+  32 KiB limit.
+- The API: in a thread a person's message comes from Agent Plane's store; a message with no mention has the ID
+  `msg_...`, no `status` and no `turn`, and a `seq` between two transcript seqs (a decimal such as `12.000002`).
+  `after` and `cursor` can be decimals. `POST .../inputs` gives `input: null` for a message with no mention.
+- Web: in a thread the compose box says "Mention @<agent> to ask it", with a line under it, and typing `@` offers the
+  thread's agent. A message with no mention does not show the agent as working.
+- The store keeps the text of a thread's people's messages (it kept no message text before). The table is in the same
+  SQLite file, thus it survives a restart and scale to zero.
+
+## 0.5.0 (2026-12-05)
+
+- Wake-up and keepalive of Sand and Switchboard (`src/wake.ts`, README "Wake-up and keepalive"). Agent Plane sends
+  `GET <url>/healthz` to `AGENTPLANE_SAND_URL` and the new `AGENTPLANE_SWITCHBOARD_URL` when it starts, at a
+  person's authenticated request after 240 s with no ping, and every 240 s while a person's last request is at most
+  600 s old or a turn runs. Then nothing, so both scale to zero. A cold Switchboard needs about 26 s and a new
+  session waits 30 s for its MCP servers: before, the first chat after a quiet time could get no gateway tools.
+  `AGENTPLANE_WAKE=off` turns it off; `AGENTPLANE_WAKE_INTERVAL_SECONDS`, `_IDLE_SECONDS`, `_TURN_SECONDS` and
+  `_TIMEOUT_SECONDS` set the times. Each round is one log line `agentplane: wake (<reason>): ...`.
+- Agent Plane scales to zero in the POC (`scripts/deploy-poc.sh`: 0 to 1 replica, HTTP scaling, cooldown 300 s), and
+  the deploy sets `AGENTPLANE_SWITCHBOARD_URL` (docs/design.md, "Scale to zero").
+- Web: a hidden tab sends no polls (the lists and the conversation's long poll); when it is shown again it loads at
+  once. A forgotten tab no longer keeps Agent Plane, Sand and Switchboard up.
+
+## 0.4.1 (2026-12-04)
+
+- The session instructions of an agent with grants have one more header line: its gateway tools (`<upstream>__*`) are
+  MCP tools to call directly, not through eval, a script or a shell. In a test chat the model tried `eval` with the
+  harness's tool helper, got "Unknown tool" and said the tools were missing. A new session gets the line; an existing
+  sandbox keeps the instructions it was made with.
+
+## 0.4.0 (2026-12-04)
+
+- The page of an agent: `GET /v1/agents/{id}` gives `{ agent: AgentDetail, access }` (docs/api.md): the sponsors,
+  maintainers and invokers (with names when known, and the groups with `member` for the caller), the personas (the
+  first is the default) with the session instructions, the grants with their tool patterns (`<upstream>__*`) and the
+  session's `mcp`, and the environments with their pools. No identities, Switchboard profiles or elevations.
+  Changed: it was `{ agent, view: "maintainer" | "invoker" }` for a maintainer or an invoker and 403 for others; now
+  every signed-in caller sees it, and only invokers, maintainers and auditors get the instructions.
+- Web: the agent page `/agents/:id`, with "Start a chat" (with a chosen persona) and "Chat as <persona>". The Agents
+  list and the agent's name and avatar in a conversation header link to it.
+- The agent's work in a conversation: `GET /v1/conversations/{id}/messages` also gives `activity` (docs/api.md,
+  `Activity`): the tool calls of each turn, with name, status (running, ok, error, canceled), duration, arguments and
+  a short result or error (each at most 2048 characters), and the sub-agents, background jobs and notices of Sand's
+  transcript. `Message.turn` is the turn of a message. The store keeps the time when an item ended (`item_ends`).
+- Web: under a person's message, "Used N tools" (with "1 failed" and a spinner while one runs) opens to the list of
+  the turn's work; a failed tool shows its arguments and its error.
+- The fake Sand of the tests and of `serve --dev` makes a tool call that runs during the turn, and a failed
+  `github__get_me` when the message names GitHub.
+- Stop a running turn: `POST /v1/conversations/{id}/interrupt` (the people who can write) calls Sand's session
+  interrupt as the agent host, with the member as the actor. The store records who stopped which prompt
+  (`interrupts`); that person's message has status `stopped`.
+- `GET /v1/conversations/{id}/messages` also gives `turn` (docs/api.md, `Turn`): `starting` (the sandbox starts),
+  `working`, `failed` with Sand's error, `stopped` with who stopped it, or `idle`. A change of the phase ends a long
+  poll.
+- Web: "Starting the sandbox…" and "<agent> is working…", with a Stop button for the people who can write; "<name>
+  stopped the turn"; a failed turn shows Sand's error under "could not finish the last turn".
+- Web: the persona picker of a new chat says "Default (<first persona>)", the persona that the server uses.
+
+## 0.3.0 (2026-12-04)
+
+- `agentplane agent new <id>`: scaffold a new agent in a registry (platform `docs/agent-onboarding.md`). It writes
+  `agents/<id>.yaml` and `agents/<id>/personas/<persona>.md` from flags (no prompts), checks them with the whole
+  registry in a copy, and writes only when the registry stays valid. It prints the steps that a person must do, with
+  the commands: the Entra agent identity (Sand's `scripts/setup-identities.ts`), the Sand identities entry, the
+  `agentHost.identities` line and the deploy, the model login (`sand admin agent-login`), the Switchboard identities
+  entry and rules, and the pull request. It never makes an identity or changes a deployment.
+  - With no `--entra-agent-id` it writes nothing and prints how to make the identity; `--dry-run` writes nothing.
+  - It refuses an agent that is there, and a Sand identity or an Entra agent ID that another agent has.
+- No change to the server or the registry schema.
+
+## 0.2.0 (2026-12-04)
+
+- A Sand session of an agent gets its instructions and its gateway tools (`POST /v1/sessions`):
+  - `instructions`: a header with the agent's display name, ID and description, the persona's ID and description,
+    then the text of the persona's instructions file. At most 32 KiB: a larger one is an error of the registry
+    (`agentplane check`), read when the registry loads.
+  - `mcp: { servers: { <gateway>: { gateway: <gateway>, tools: ["<upstream>__*", ...] } } }`, one pattern for each
+    grant. No grants: no `mcp`. `AGENTPLANE_SAND_GATEWAY` names the gateway (default `default`).
+- Changed: a conversation with no persona chosen uses the agent's first persona (its instructions, the label
+  `agentplane.persona` and `persona` of the conversation). It was no persona.
+- `switchboardProfile` of a persona is still not sent: Sand's API has no field for it.
+- Requires Sand 0.19.1 or later (`GET /v1/version`, README "Compatibility"): Sand 0.19.1 takes `mcp` and
+  `instructions`.
+
+## 0.1.1 (2026-12-04)
+
+- CI: the release workflow runs on the self-hosted runner: `setup-bun` without its cache, an Azure CLI install step,
+  and `scripts/deploy-poc.sh` is executable. No change to the app. (The `v0.1.0` release run failed in `setup-bun`.)
+
+## 0.1.0 (2026-12-04)
+
+- Deploy: Agent Plane has its own resource group `rg-agentplane`, registry, environment, identity and storage
+  (platform ADR 0008). A tag `v<version>` runs `release.yml`, which deploys to the POC.
+- Breaking (deploy): the image has no agent registry. `AGENTPLANE_REGISTRY` is `/data/registry` on the file share;
+  `nquandt/agents` publishes it.
+- `GET /v1/version` (no sign-in): the version, the API version (1) and what this version needs from Sand.
+
+- Fix: the default Sand harness is `omp`. Sand refuses `claude` (that harness is turned off).
+
+- Phase 1b, the chat API (docs/api.md): chats with members, rooms and threads, messages from Sand's transcript with
+  a long poll, `/v1/me`, `/v1/people`, `/config.json`. A chat is private to its members; a thread is open to the
+  invokers of its agent.
+- `HttpSandClient` for the Sand agent host contract, with a token from a managed identity. `FakeSand` has Sand's item
+  shapes and answers after a delay (`AGENTPLANE_FAKE_SAND_DELAY_MS`).
+- The store has members, people, the conversation kind, team, status and last activity. A phase 1 database opens.
+  `AGENTPLANE_DB_JOURNAL=delete` for Azure Files.
+- Dev people (`AGENTPLANE_DEV_PEOPLE`, `examples/dev-people.json`) and the dev header `x-agentplane-name`. The Entra
+  `name` claim is on the caller.
+- The web app from `web/dist` at `/`, with a CSP for MSAL. A `Dockerfile` that runs as a non-root user.
+- Changed: the phase 1 path `POST /v1/agents/{id}/conversations` makes a chat (or a thread with
+  `visibility: "team"`). The refusal to write in a chat is `not_member` (it was `not_visible`).
+
+- Phase 1 against a fake Sand: SQLite conversation store, conversation API, events read from Sand, `SandClient`
+  and `FakeSand`, `sandIdentity` on an environment. An agent can read the conversations where it is an actor.
+- Phase 0 scaffold: registry schema and checks, access checks, read-only API, Entra and dev sign-in.

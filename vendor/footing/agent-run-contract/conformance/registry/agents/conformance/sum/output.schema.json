@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sum", "explanation"],
+  "properties": {
+    "sum": {
+      "type": "integer",
+      "description": "The sum of the input's numbers."
+    },
+    "explanation": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "One short sentence."
+    }
+  }
+}

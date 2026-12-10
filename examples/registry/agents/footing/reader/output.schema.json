@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["commit", "results", "summary"],
+  "properties": {
+    "commit": { "type": "string", "minLength": 7, "maxLength": 64, "description": "The commit that was graded." },
+    "results": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ruleId", "verdict", "evidence"],
+        "properties": {
+          "ruleId": { "type": "string", "minLength": 1 },
+          "verdict": { "enum": ["pass", "fail", "not_applicable", "unknown"] },
+          "evidence": { "type": "string", "maxLength": 2000 }
+        }
+      }
+    },
+    "summary": { "type": "string", "maxLength": 4000 }
+  }
+}

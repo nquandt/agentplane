@@ -1,0 +1,28 @@
+# The run persona of the Agent Run API conformance suite (footing packages/agent-run-contract, docs/specs/agent-run-api.md
+# #conformance-suite). A host registers this agent as written, then runs the suite against it. The schemas must stay
+# byte-for-byte what `CONFORMANCE_INPUT_SCHEMA` and `CONFORMANCE_OUTPUT_SCHEMA` say (a test in Footing checks it).
+# Fill in the ids of your registry: who may invoke it (a test group, the suite's service) and the environment.
+id: conformance
+displayName: Agent Run API conformance
+description: Adds numbers. The persona the Agent Run API conformance suite runs.
+team: platform
+sponsors: ["00000000-0000-0000-0000-00000000a001"]
+maintainers:
+  groups: ["00000000-0000-0000-0000-00000000b001"]
+invoke:
+  groups: ["00000000-0000-0000-0000-00000000b001"]
+  services: ["00000000-0000-0000-0000-00000000f001"]
+visibility: team
+environments:
+  dev:
+    entraAgentId: "00000000-0000-0000-0000-00000000c009"
+    pools: [cloud-shared]
+runPersonas:
+  - id: sum
+    description: Adds the input's numbers and sets the sum and a one-sentence explanation.
+    input: conformance/sum/input.schema.json
+    output: conformance/sum/output.schema.json
+    instructions: conformance/sum/preamble.md
+    limits: { timeoutSeconds: 600, maxTurns: 10, hints: 3 }
+grants: []
+elevations: []

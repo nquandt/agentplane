@@ -1,0 +1,38 @@
+# An agent with run personas (docs/runs.md): Footing's judge and proposer (platform ADR 0013, R-2 and R-8).
+id: footing
+displayName: Footing
+description: Repository health for the org. Grades repositories against rule packs, and proposes fixes.
+team: platform
+sponsors: ["00000000-0000-0000-0000-00000000a001"]
+maintainers:
+  groups: ["00000000-0000-0000-0000-00000000b001"]
+invoke:
+  groups: ["00000000-0000-0000-0000-00000000b001"]     # people test the personas in the web app
+  services: ["00000000-0000-0000-0000-00000000f001"]   # Footing's service (app role AgentPlane.Invoke)
+visibility: team
+environments:
+  dev:
+    entraAgentId: "00000000-0000-0000-0000-00000000c004"
+    pools: [cloud-shared]
+# The most that a run persona may have (platform ADR 0013, "Capabilities"). Sand enforces each run's policy.
+capabilities: { git: push-branch, pullRequest: draft }
+runPersonas:
+  - id: reader
+    description: Judge. Grades a repository against a rule pack. Reads only.
+    input: reader/input.schema.json
+    output: reader/output.schema.json
+    instructions: reader/preamble.md
+    tools: { shell: true }
+    capabilities: { git: read, pullRequest: none }
+    limits: { timeoutSeconds: 600, maxTurns: 60 }
+  - id: author
+    description: Proposer. Changes a repository to meet a rule, pushes a branch, and opens a draft pull request.
+    input: author/input.schema.json
+    output: author/output.schema.json
+    instructions: author/preamble.md
+    tools: { mcp: [github] }
+    capabilities: { git: push-branch, pullRequest: draft }   # pushes agent/footing/..., opens draft pull requests
+    limits: { timeoutSeconds: 1800, maxTurns: 150 }
+grants:
+  - { upstream: github, maxTier: write }
+elevations: []

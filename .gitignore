@@ -1,0 +1,16 @@
+node_modules/
+*.log
+.env
+/registry/
+.deploy-spec.yaml
+.deploy-spec.json
+.deploy-parameters-*.json
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+# Local profiles and identity lists (examples/ keeps the committed samples)
+*-profile.json
+!examples/*-profile.json
+identities*.json

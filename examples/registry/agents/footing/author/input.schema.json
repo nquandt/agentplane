@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rulePackId", "ruleId", "repoUrl"],
+  "properties": {
+    "rulePackId": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "ruleId": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The rule to fix." },
+    "repoUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
+    "branch": { "type": "string", "maxLength": 200, "description": "The base branch. Default: the default branch." }
+  }
+}

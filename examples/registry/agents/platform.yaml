@@ -1,0 +1,14 @@
+id: platform
+displayName: Platform
+description: Sand, Switchboard, Orchestra and Agent Plane. Ask about sandboxes, gateways and agent access.
+team: platform
+sponsors: ["00000000-0000-0000-0000-00000000a003"]
+invoke:
+  groups: ["00000000-0000-0000-0000-00000000b004"]   # every engineer
+visibility: private
+environments:
+  dev:
+    entraAgentId: "00000000-0000-0000-0000-00000000c003"
+    pools: [cloud-shared]
+a2a:
+  acceptsFrom: [lab]

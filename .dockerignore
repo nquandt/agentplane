@@ -1,0 +1,12 @@
+.git
+.github
+**/node_modules
+web/dist
+*.log
+.env
+*.db
+*.db-*
+Dockerfile
+.dockerignore
+.deploy-spec.yaml
+.deploy-spec.json

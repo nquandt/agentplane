@@ -1,0 +1,29 @@
+{
+  "name": "agentplane",
+  "version": "0.9.1",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agentplane": "src/main.ts"
+  },
+  "scripts": {
+    "start": "bun src/main.ts serve",
+    "dev": "AGENTPLANE_DEV_AUTH=1 AGENTPLANE_REGISTRY=examples/registry bun --watch src/main.ts serve",
+    "check:example": "bun src/main.ts check examples/registry",
+    "test": "bun test",
+    "conformance": "bun vendor/footing/agent-run-http/conformance-cli.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "jose": "^6.2.18",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@number0/iroh": "1.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,13 @@
+id: payments
+displayName: Payments
+description: Payment services and the payment ledger.
+team: payments
+sponsors: ["00000000-0000-0000-0000-00000000a002"]
+invoke:
+  groups: ["00000000-0000-0000-0000-00000000b003"]
+environments:
+  dev:
+    entraAgentId: "00000000-0000-0000-0000-00000000c002"
+    pools: [cloud-shared]
+a2a:
+  mayCall: [lab]

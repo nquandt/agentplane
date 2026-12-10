@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["branch", "summary"],
+  "properties": {
+    "branch": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The pushed work branch." },
+    "pullRequestUrl": { "type": "string", "maxLength": 300, "description": "The draft pull request, if one was opened." },
+    "summary": { "type": "string", "maxLength": 4000 }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "resourceGroup": "rg-agentplane",
+  "location": "centralus",
+  "tenantId": "00000000-0000-0000-0000-000000000000",
+  "clientId": "00000000-0000-0000-0000-0000000000a1",
+  "sandUrl": "https://sand-control.<environment-domain>",
+  "sandAudience": "api://00000000-0000-0000-0000-0000000000b1",
+  "switchboardUrl": "https://switchboard.<environment-domain>",
+  "runToolsGateway": "agentplane",
+  "runToolsCaller": "service:00000000-0000-0000-0000-0000000000c1",
+  "sandSessionLimits": "1",
+  "runSandboxCleanup": "delete",
+  "webhooks": [
+    {
+      "caller": "service:00000000-0000-0000-0000-0000000000d1",
+      "hosts": ["hooks.footing.example"],
+      "audience": "api://00000000-0000-0000-0000-0000000000e1",
+      "secretEnv": "AGENTPLANE_WEBHOOK_SECRET_FOOTING"
+    }
+  ]
+}
