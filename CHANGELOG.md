@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.3 (2026-12-10)
+
+- Web: no extra page scroll from the copy buttons. The "Copied" status text of a copy button is screen-reader only
+  (`position: absolute`), and the button was not positioned, so the text of a message far down a long chat made the
+  page taller than the window. The copy button and the message list are now `relative`. Code blocks keep their
+  sideways scroll with a thin scroll bar; the copy button stays at the top right of the block.
+
 ## 0.9.2 (2026-12-10)
 
 - Web: copy buttons. Each code block of a rendered message has a copy button (top right, on hover and keyboard
