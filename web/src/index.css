@@ -118,7 +118,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 .md li + li { margin-top: 0.2em; }
 .md a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
 .md code { font-family: var(--font-mono); font-size: 0.88em; background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.3em; }
-.md pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; }
+/* A long line scrolls inside its block (never wider than the bubble), with a thin scroll bar as the other lists. */
+.md pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; max-width: 100%; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .md pre code { background: none; border: 0; padding: 0; font-size: 12.5px; line-height: 1.45; }
 .md table { border-collapse: collapse; font-size: 13px; display: block; overflow-x: auto; max-width: 100%; }
 .md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
@@ -140,7 +141,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
   input, textarea, select { font-size: 16px !important; }
 }
 
-/* A code block of a message, and its copy button: top right, on hover and on keyboard focus (always on touch). */
+/*
+ * A code block of a message, and its copy button: top right, on hover and on keyboard focus (always on touch). The
+ * button is on the block, not on the pre: it stays at the top right when the code scrolls sideways. The block is
+ * `relative`, thus the button and its status text are placed in the block and scroll with the message list.
+ */
 .md .md-code { position: relative; margin: 0.5em 0; }
 .md .md-code > pre { margin: 0; padding-right: 36px; }
 .md-copy {
