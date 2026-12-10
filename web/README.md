@@ -16,6 +16,7 @@ The contract with the server is [docs/api.md](../docs/api.md). The app uses only
   page (`/agents/<id>`) shows its sponsors, maintainers and invokers, its personas and their instructions, its grants
   and gateway tool patterns, and its environments; start a chat there, with a persona.
 - A "working" indicator while the agent works on a turn, and Markdown in the agent messages.
+- Copy buttons: each message copies its Markdown as written; each code block copies its code (no language label).
 - Light and dark theme (from the system setting). The layout also works on a phone.
 
 ## Run it with the mock server
@@ -67,6 +68,7 @@ On start, the app reads `/config.json`.
 | `bun run dev` | The Vite dev server, with a proxy to the API. |
 | `bun run build` | Type check, then build the app to `web/dist` (base `/`). |
 | `bun run typecheck` | Type check only. |
+| `bun test` | The tests of `src/` (the copy helper and the code blocks of a message). |
 | `bun run mock` | The mock server. `PORT` changes the port (default 8080). `MOCK_REPLY_MS` changes the answer time. |
 | `bun run shots` | Screenshots with Playwright into `web/shots`. Start the mock server with a build first. `BASE_URL` changes the address. |
 

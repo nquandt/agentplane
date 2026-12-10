@@ -7,6 +7,7 @@ import { personName, refreshLists, rememberPeople, useIdentity, whenVisible } fr
 import { Markdown } from "@/lib/markdown.tsx";
 import type { Activity, Conversation, Message, Turn } from "@/lib/types.ts";
 import { ActivityRow } from "./activity.tsx";
+import { CopyButton } from "./copy-button.tsx";
 import { useApp } from "./app-context.tsx";
 import { Composer } from "./composer.tsx";
 import { MembersDialog } from "./members-dialog.tsx";
@@ -406,6 +407,7 @@ function MessageRow({ message, first, mine, working }: { message: Message; first
         {message.status === "failed" && <div className="mt-0.5 text-[11px] text-danger">This turn failed.</div>}
         {message.status === "stopped" && <div className="mt-0.5 text-[11px] text-fg-3">Stopped.</div>}
       </div>
+      <CopyButton text={message.text} label="Copy message" className="-ml-1.5 mt-1" />
     </div>
   );
 }
@@ -414,8 +416,11 @@ function MyBubble({ text, at, first, status, error, onRetry }: { text: string; a
   return (
     <div className={cx("flex flex-col items-end", first ? "mt-3" : "mt-0.5")} data-author="me">
       {first && <div className="mb-0.5 mr-1 text-[11px] text-fg-3">{messageTime(at)}</div>}
-      <div className={cx("max-w-[85%] rounded-lg bg-mine px-3.5 py-2 text-[14px] md:max-w-[70%]", status === "sending" && "opacity-70", status === "failed" && "ring-1 ring-danger")}>
-        <Markdown text={text} />
+      <div className="group flex w-full items-start justify-end gap-1">
+        <CopyButton text={text} label="Copy message" className="mt-1" />
+        <div className={cx("min-w-0 max-w-[85%] rounded-lg bg-mine px-3.5 py-2 text-[14px] md:max-w-[70%]", status === "sending" && "opacity-70", status === "failed" && "ring-1 ring-danger")}>
+          <Markdown text={text} />
+        </div>
       </div>
       {status === "sending" && <div className="mr-1 mt-0.5 text-[11px] text-fg-3">Sending…</div>}
       {status === "stopped" && <div className="mr-1 mt-0.5 text-[11px] text-fg-3">Stopped</div>}

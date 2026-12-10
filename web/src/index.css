@@ -139,3 +139,19 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 @media (pointer: coarse) {
   input, textarea, select { font-size: 16px !important; }
 }
+
+/* A code block of a message, and its copy button: top right, on hover and on keyboard focus (always on touch). */
+.md .md-code { position: relative; margin: 0.5em 0; }
+.md .md-code > pre { margin: 0; padding-right: 36px; }
+.md-copy {
+  position: absolute; top: 5px; right: 5px; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--text-3); opacity: 0; transition: opacity 0.12s, color 0.12s;
+}
+.md-code:hover .md-copy, .md-code:focus-within .md-copy, .md-copy[data-copied] { opacity: 1; }
+.md-copy:hover { color: var(--text); background: var(--hover); }
+.md-copy .check-icon, .md-copy[data-copied] .copy-icon { display: none; }
+.md-copy[data-copied] .check-icon { display: block; }
+.md-copy[data-copied] { color: var(--ok); }
+.md-copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (pointer: coarse) { .md-copy { opacity: 1; } }

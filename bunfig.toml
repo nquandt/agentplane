@@ -1,0 +1,3 @@
+[test]
+# The web app has its own tests (web/, `bun test` there), with its own packages.
+root = "test"
