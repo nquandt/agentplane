@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.9.2 (2026-12-10)
 
+- Web: copy buttons. Each code block of a rendered message has a copy button (top right, on hover and keyboard
+  focus) that copies the code as written; each message has a copy button that copies its Markdown source. Clipboard
+  API with a fallback; the button shows "Copied" for 1.5 s. Web tests (`bun test` in `web/`), run by CI.
 - Release: every job runs on a GitHub-hosted runner (`ubuntu-24.04`), the deploy too: az comes with the runner (no
   install step) and signs in with OIDC (`azure/login`). A new job `test` runs the typecheck and the tests before the
   image; the deploy runs no tests. All actions are pinned by commit SHA, the checkouts keep no credentials, and the
@@ -12,7 +15,6 @@
   the mock server's chats, the tests and the screenshots in `web/docs` follow. Example e-mail addresses use
   `example.com`.
 - `SECURITY.md`: report a vulnerability through GitHub's private vulnerability reporting.
-
 
 ## 0.9.1 (2026-12-09)
 
