@@ -20,9 +20,9 @@ environments:
 runPersonas:
   - id: sum
     description: Adds the input's numbers and sets the sum and a one-sentence explanation.
-    input: conformance/sum/input.schema.json
-    output: conformance/sum/output.schema.json
-    instructions: conformance/sum/preamble.md
+    input: sum/input.schema.json
+    output: sum/output.schema.json
+    instructions: sum/preamble.md
     limits: { timeoutSeconds: 600, maxTurns: 10, hints: 3 }
 grants: []
 elevations: []

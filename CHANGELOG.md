@@ -5,6 +5,9 @@
 - Docs: README status, the release (manual runs need `--ref v<tag>`, OIDC on GitHub-hosted runners, the
   `PLATFORM_DASHBOARD_*` settings are secrets), `AGENTPLANE_VERSION`, the modules and phases of docs/design.md, and
   no references to the history before the public repository.
+- Vendor: `vendor/footing` re-vendored from public Footing v0.3.0 (f734490); the old pin named a commit of the
+  history before the public repository. The suite's conformance.yaml now names the persona files from the agent's
+  folder (`sum/...`), so scripts/conformance-registry.ts no longer rewrites the paths. Same tests, same behaviour.
 
 ## 0.9.3 (2026-12-10)
 
