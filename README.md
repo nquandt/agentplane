@@ -4,7 +4,7 @@ Agent Plane owns agents: their definitions, their identities, who may talk to th
 runs agents on [Sand](https://github.com/nquandt/sand) compute, and agents get tools through
 [Switchboard](https://github.com/nquandt/switchboard). Orchestra and Teams are its clients.
 
-Status: **phase 1b, the chat API**. The design and the decisions are in the platform repository:
+Status: **0.9.x**: the chat API (phase 1b), threads with mentions, and typed runs for services. The design and the decisions are in the platform repository:
 [docs/agent-plane.md](https://github.com/nquandt/platform/blob/main/docs/agent-plane.md),
 [ADR 0006](https://github.com/nquandt/platform/blob/main/docs/adr/0006-private-work-is-the-person-shared-work-is-the-agent.md)
 and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent-plane-owns-agents.md).
@@ -36,7 +36,8 @@ and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent
 - Entra sign-in (scope `AgentPlane.Use`; app role `AgentPlane.Invoke` for a service) and a dev sign-in from headers, with a list of dev people for the web app.
 - The web app (`web/dist`) at `/`, and a `Dockerfile`.
 
-It does not yet talk to Switchboard or Teams. See [docs/design.md](docs/design.md) for the next phases.
+Agent Plane calls Switchboard only to wake it (below); an agent's tools reach it through Sand's gateway. There is
+no Teams connector yet. See [docs/design.md](docs/design.md) for the next phases.
 
 ## Use
 
@@ -85,6 +86,7 @@ platform agent).
 | `AGENTPLANE_SAND_SESSION_LIMITS=1` | Send a run's deadline and turn limit to Sand (`limits`, Sand S5; a Sand without it refuses the field). Default off: Agent Plane checks the deadline at each read. |
 | `AGENTPLANE_FAKE_SAND_DELAY_MS` | The time of a fake turn. Default 1500, so that the web app shows the "working" state. |
 | `AGENTPLANE_WEB_DIR` | The built web app. Default `<repo>/web/dist`. |
+| `AGENTPLANE_VERSION` | The version that `GET /v1/version` gives. Default: the version in `package.json`. The deploy sets the image tag. |
 | `AGENTPLANE_SWITCHBOARD_URL` | Optional. Switchboard, to wake and keep alive together with Sand (below). Not set: no Switchboard ping. |
 | `AGENTPLANE_WAKE` | `off`: no pings to Sand and Switchboard. Default on. |
 | `AGENTPLANE_WAKE_INTERVAL_SECONDS` | The keepalive period, and the quiet time after which a person's request pings at once. Default 240. |
@@ -182,9 +184,14 @@ Push a tag `v<version>` (the version in `package.json`): the workflow `release.y
 `agentplane:v<version>` with GitHub Actions (job `image`, on a GitHub-hosted runner, `docker/build-push-action` with
 the GitHub Actions cache), pushes it to Agent Plane's own registry, and deploys it with
 `bun scripts/deploy.ts --config <profile>`. A manual run of the workflow redeploys a tag (the image of a tag in the
-registry is not built again). The profile is the secret `AGENTPLANE_POC_PROFILE` of the environment `poc` (the JSON of
+registry is not built again). The environment `poc` accepts tag refs only, so a manual run names the tag twice:
+`gh workflow run release.yml --ref v<version> -f tag=v<version>`. The profile is the secret `AGENTPLANE_POC_PROFILE` of the environment `poc` (the JSON of
 the profile); without it the workflow stops. A webhook secret named by `secretEnv` is added to the `env` of the deploy
 step, from an environment secret of the same name.
+- Every job runs on a GitHub-hosted runner (`ubuntu-24.04`). Azure sign-in is OIDC (`azure/login`): the deploy app
+  has a federated credential for the environment `poc` of this repository (subject
+  `repo:<owner>/agentplane:environment:poc`). `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` are
+  environment secrets of `poc` (an environment variable of the same name is the fallback, not masked in the logs).
 - Before the deploy, the release workflow deletes old images (`scripts/registry-cleanup.ts`), to keep the registry
   under the 10 GB of the Basic SKU: the newest 10 version tags, the tag being deployed and the live image stay; other
   tags and untagged manifests go (`az acr repository delete`). A redeploy of an older tag builds its image again.
@@ -199,10 +206,11 @@ Agent Plane can show on the platform dashboard (nquandt/platform ADR 0009). Noth
 in the `poc` environment of this repository:
 
 - the secret `PLATFORM_STATUS_KEY` (64 hexadecimal characters, `openssl rand -hex 32`; keep it, so the endpoint ID
-  does not change) and the variable `PLATFORM_DASHBOARD_IDS` (the `endpointId` of the dashboard's
+  does not change) and the secret `PLATFORM_DASHBOARD_IDS` (the `endpointId` of the dashboard's
   `GET /v1/version`): the deploy gives them to the app, and Agent Plane answers the dashboard over iroh
   (`src/status.ts`, `src/vendor/platform-status.ts`). Both are needed; without them the status is off.
-- the variables `PLATFORM_DASHBOARD_URL` and `PLATFORM_DASHBOARD_AUDIENCE`: the release workflow registers each deploy.
+- the secrets `PLATFORM_DASHBOARD_URL` and `PLATFORM_DASHBOARD_AUDIENCE`: the release workflow registers each deploy.
+  (For each `PLATFORM_DASHBOARD_*` setting, an environment variable of the same name is the fallback.)
   The deploy app needs the app role `Platform.Register` on the dashboard's app. The step never fails a release.
 
 The status is optional in the code too: when `@number0/iroh` (an optional dependency) cannot load, or the endpoint

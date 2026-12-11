@@ -19,6 +19,10 @@ Agent Plane.
 | `src/store.ts` | The conversation store (SQLite, `bun:sqlite`; AP-3). Conversations, members, actors, input receipts, people, the first time of each item, and the people's messages of threads (`thread_messages`, 0.6.0). No other message text. |
 | `src/sand.ts` | `SandClient`, the Sand API as Agent Plane uses it (sand `docs/agent-host.md`): `HttpSandClient` and `FakeSand`. |
 | `src/web.ts` | Serves the web app (`web/dist`), with the security headers. |
+| `src/activity.ts` | The agent's work in a turn (tool calls, status, duration) from Sand's transcript, for the web app. |
+| `src/runs/` | Typed runs ([runs.md](runs.md)): the API and its OpenAPI document, the engine (sweep, resume, end of a run), the store, the output tools, the policy, the webhooks and the fake agent of the fake Sand. |
+| `src/onboard.ts` | `agentplane agent new`: scaffolds an agent and prints the steps that need a person. |
+| `src/status.ts`, `src/vendor/platform-status.ts` | The optional status for the platform dashboard (README, "The platform dashboard"). |
 | `src/wake.ts` | Wakes Sand and Switchboard (`GET /healthz`) at the start and on a person's activity, and keeps them up while people use Agent Plane. |
 
 ## Rules in the code
@@ -53,7 +57,7 @@ Agent Plane.
 In the POC, Agent Plane scales to zero (0 to 1 replica, HTTP scaling, cooldown 300 s), like Sand and Switchboard.
 This is safe because Agent Plane does no work between requests:
 
-- **No background work.** A turn runs on Sand. Agent Plane reads Sand's transcript only when a reader asks
+- **No background work for chats.** A turn runs on Sand. Agent Plane reads Sand's transcript only when a reader asks
   (`GET .../messages`), from the reader's cursor, so a turn that ends while no replica runs is read on the next
   request. The stored status of a `working` conversation is refreshed from Sand when the list is read.
 - **The long poll is a request.** While a person has a conversation open, the poll (at most 25 s) keeps a replica up.
@@ -62,6 +66,9 @@ This is safe because Agent Plane does no work between requests:
   open rolls back. One replica at most: SQLite has one writer.
 - **What is lost at a stop:** only waiters of long polls (the clients poll again) and the first-seen time of an
   item that no one read while it ran (it becomes the time of the first read, as when no one watches).
+- **Runs** move on when they are read and at the sweep, which runs only while a replica is up. A caller that waits
+  for a webhook needs a replica up while its runs are active, or reads the run now and then ([runs.md](runs.md),
+  "Webhooks").
 - The registry is read at the start; `nquandt/agents` publishes it to the share and restarts the revision. At zero
   replicas, the next start reads the new registry.
 
@@ -75,5 +82,5 @@ starts, it pings them; while people use it, it keeps them up; when it sleeps, th
 | 1 | Done: store, conversation API, the chat API (phase 1b), `HttpSandClient`. To do: a test against the real Sand agent host |
 | 2 | MCP endpoint with one tool for each agent (`<agent>__ask`) for Switchboard; Switchboard rules from the definitions |
 | 3 | Teams SDK and M365 Copilot connector |
-| 4 | The invoke API for Orchestra |
+| 4 | The invoke API for services: done as typed runs ([runs.md](runs.md), platform ADR 0013) |
 | 5 | Elevation check, retention, break-glass, embedded chat |
