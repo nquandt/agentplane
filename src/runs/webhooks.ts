@@ -5,8 +5,8 @@
  * repeat by `webhook-id`.
  *
  * Each try carries an app-only Entra token of Agent Plane's managed identity for the audience registered for the
- * caller (`Authorization: Bearer`), so a receiver behind Easy Auth takes it with no open path (owner decision
- * 2026-12-09). A Standard Webhooks signature (`webhook-signature`) is added when the caller also has a secret.
+ * caller (`Authorization: Bearer`), so a receiver behind Easy Auth takes it with no open path. A
+ * Standard Webhooks signature (`webhook-signature`) is added when the caller also has a secret.
  */
 import { createHash, createHmac } from "node:crypto";
 import type { RunRecord, RunStore, WebhookDelivery } from "./store.ts";

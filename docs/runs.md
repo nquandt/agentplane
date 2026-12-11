@@ -139,7 +139,7 @@ persona that is more than its agent, and a persona with `pullRequest: none` that
 ### One identity for an agent and a service
 
 A sandbox can get tokens of its agent identity for other audiences (Sand's identity token path). If the agent
-identity is also a service in an invoke list (one managed identity for both, as `footing-id` is today), a sandbox
+identity is also a service in an invoke list (one managed identity for both), a sandbox
 of that agent could call `POST /v1/runs` as the service: a read-only `reader` could start an `author` run.
 
 Agent Plane cannot tell such a token from the service's own: both are app-only Entra tokens of the same app ID with

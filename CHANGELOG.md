@@ -5,6 +5,7 @@
 - Docs: README status, the release (manual runs need `--ref v<tag>`, OIDC on GitHub-hosted runners, the
   `PLATFORM_DASHBOARD_*` settings are secrets), `AGENTPLANE_VERSION`, the modules and phases of docs/design.md, and
   no references to the history before the public repository.
+- Docs: no names of the POC's Azure resources or other work context in the docs, the example profile and comments.
 - Vendor: `vendor/footing` re-vendored from public Footing v0.3.0 (f734490); the old pin named a commit of the
   history before the public repository. The suite's conformance.yaml now names the persona files from the agent's
   folder (`sum/...`), so scripts/conformance-registry.ts no longer rewrites the paths. Same tests, same behaviour.
@@ -47,8 +48,8 @@
 
 ## 0.9.0 (2026-12-09)
 
-- A run deletes its Sand sandbox at its end (`succeeded`, `failed`, `cancelled`, `timed_out`; owner decision
-  2026-12-09; docs/runs.md, "The end of a run"). Until now the session was only archived, and the sandbox ran on until
+- A run deletes its Sand sandbox at its end (`succeeded`, `failed`, `cancelled`, `timed_out`;
+  docs/runs.md, "The end of a run"). Until now the session was only archived, and the sandbox ran on until
   Sand's idle stop. Agent Plane stores the outputs first, archives the session, then calls `DELETE /v1/sandboxes/<id>`
   as the run's actor (`agent:<identity>` for a service). A run that can still resume keeps its sandbox. A failed
   delete does not change the run: the run record has `sandboxCleanup: "failed"` (and the error), and the sweep tries
@@ -84,7 +85,7 @@
   `x-sand-principal` is not the run's identity is refused.
 - `agentplane check` refuses an agent identity that is also an invoking service (its sandbox could start runs as the
   service), unless `sandDeniesAgentPlaneAudience: true` says that Sand refuses it Agent Plane's audience.
-- Run webhooks carry an Entra token (owner decision 2026-12-09; docs/runs.md, "Webhooks"): each `AGENTPLANE_WEBHOOKS`
+- Run webhooks carry an Entra token (docs/runs.md, "Webhooks"): each `AGENTPLANE_WEBHOOKS`
   entry needs `audience` (`api://<receiver app ID>`), and each try sends `Authorization: Bearer` with an app-only
   token of Agent Plane's managed identity for it (cached until 5 minutes before it ends). A token failure is a failed
   try on the same schedule. `secretEnv` is optional now: with it, the Standard Webhooks signature is a second check.
@@ -251,7 +252,7 @@
 
 ## 0.1.0 (2026-12-04)
 
-- Deploy: Agent Plane has its own resource group `rg-agentplane`, registry, environment, identity and storage
+- Deploy: Agent Plane has its own resource group, registry, environment, identity and storage
   (platform ADR 0008). A tag `v<version>` runs `release.yml`, which deploys to the POC.
 - Breaking (deploy): the image has no agent registry. `AGENTPLANE_REGISTRY` is `/data/registry` on the file share;
   `nquandt/agents` publishes it.

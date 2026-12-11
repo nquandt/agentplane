@@ -139,7 +139,7 @@ and Agent Plane has an open pull request for it.
 
 ## Release and deploy
 
-Agent Plane deploys alone, into its own resource group (platform ADR 0008; the POC: `rg-agentplane`). The Azure
+Agent Plane deploys alone, into its own resource group (platform ADR 0008). The Azure
 resources and the settings of the deployment (the environment variables above, and the scale: 0 to 1 replica, HTTP
 scaling with the default cooldown of 300 s) are in `infra/main.bicep`; `bun scripts/deploy.ts` drives it (platform
 ADR 0010). The registry only stores images: no ACR Task builds them (`az acr build` is not used).

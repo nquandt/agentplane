@@ -24,7 +24,7 @@
  * AcrPull role assignment of the identity, so it needs Owner (or User Access Administrator) of the group, or of the
  * subscription the first time.
  *
- * Everything is in the profile's resource group (the POC: rg-agentplane): the registry "agentplane<suffix>", the environment "agentplane-env", the identity
+ * Everything is in the profile's resource group (for example rg-<product>): the registry "agentplane<suffix>", the environment "agentplane-env", the identity
  * "agentplane-id", the log workspace "agentplane-logs" and the storage account "agentplanest<suffix>". The storage
  * account has the file share "agentplane", mounted at /data: the SQLite file and the agent registry (/data/registry).
  * The nquandt/agents repository publishes the registry to the share and restarts the app (its workflow publish.yml);
