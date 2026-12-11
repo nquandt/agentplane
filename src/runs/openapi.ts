@@ -16,6 +16,21 @@ const runAnswer = (description: string) => ({
   content: { "application/json": { schema: ref("Run") } },
 });
 const runId = { name: "id", in: "path", required: true, schema: { type: "string" } };
+/** The owner of a run: the agent's own work, or a person's (R-7). */
+const identity = {
+  oneOf: [
+    { type: "object", required: ["mode"], properties: { mode: { const: "service" } } },
+    {
+      type: "object",
+      required: ["mode", "subject"],
+      additionalProperties: false,
+      properties: {
+        mode: { const: "on-behalf-of" },
+        subject: { type: "string", description: "The person's Entra object ID (a request also takes user:<object ID>). The run uses the person's logins in Sand; the person grants the calling service in Sand." },
+      },
+    },
+  ],
+};
 
 export function openApiDocument(version: string): Record<string, unknown> {
   return {
@@ -99,7 +114,7 @@ export function openApiDocument(version: string): Record<string, unknown> {
             metadata: { type: "object", additionalProperties: { type: "string", maxLength: 256 }, maxProperties: 16 },
             model: { type: "object", required: ["provider"], properties: { provider: { type: "string" }, name: { type: "string" } } },
             limits: { type: "object", properties: { timeoutSeconds: { type: "integer", minimum: 1 }, maxTurns: { type: "integer", minimum: 1 } } },
-            identity: { type: "object", properties: { mode: { const: "service" } } },
+            identity,
             callback: {
               type: "object",
               required: ["url"],
@@ -117,7 +132,7 @@ export function openApiDocument(version: string): Record<string, unknown> {
             status: { enum: [...RUN_STATUSES] },
             requestedBy: { type: "string" },
             correlationId: { type: "string" },
-            identity: { type: "object", properties: { mode: { const: "service" } } },
+            identity,
             metadata: { type: "object", additionalProperties: { type: "string" } },
             input: {},
             model: { type: "string" },

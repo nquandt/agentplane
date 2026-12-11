@@ -206,7 +206,8 @@ describe("POST /v1/runs", () => {
     expect((await start({ agent: "footing", prompt: "grade it", input: INPUT })).body.code).toBe("invalid_request");
     expect((await start({ agent: "footing", input: INPUT, workspace: {} })).body.code).toBe("unsupported_feature");
     expect((await start({ agent: "footing", input: INPUT, output: { schema: {} } })).body.code).toBe("unsupported_feature");
-    expect((await start({ agent: "footing", input: INPUT, identity: { mode: "on-behalf-of" } })).body.code).toBe("unsupported_feature");
+    expect((await start({ agent: "footing", input: INPUT, identity: { mode: "team" } })).body.code).toBe("unsupported_feature");
+    expect((await start({ agent: "footing", input: INPUT, identity: { mode: "on-behalf-of" } })).body.code).toBe("invalid_request");
     expect((await start({ agent: "footing", input: INPUT, model: { provider: "openai", name: "gpt-x" } })).body.code).toBe("model_not_allowed");
     expect((await call("POST", "/v1/runs", footing, { agent: "footing", input: INPUT })).body.code).toBe("invalid_request");
     expect(runs.active()).toEqual([]);
@@ -426,8 +427,9 @@ describe("the life of a run", () => {
 describe("output tools", () => {
   beforeEach(() => setup({ tools: true }));
 
+  /** A call of the output tools as Sand's relay makes it: the session, and the owner of its sandbox. */
   async function mcp(run: string, method: string, params: Record<string, unknown> = {}, as: As = sandGateway, id = 1) {
-    const headers: Record<string, string> = { "x-sand-session": sessionOf(run) };
+    const headers: Record<string, string> = { "x-sand-session": sessionOf(run), "x-sand-principal": runs.get(run)!.owner ?? `agent:${runs.get(run)!.identity}` };
     return call("POST", "/v1/run-tools/mcp", as, { jsonrpc: "2.0", id, method, params }, headers);
   }
   const set = (run: string, field: string, value: unknown) => mcp(run, "tools/call", { name: `set_${field}`, arguments: { value } });
@@ -500,10 +502,11 @@ describe("output tools", () => {
     const other = await call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": "sess_other" });
     expect(other.body.error.message).toContain("not an Agent Plane run");
     expect((await mcp("run_1", "tools/call", { name: "set_nope", arguments: { value: 1 } })).body.result.isError).toBe(true);
-    // The relay names the sandbox's identity: another identity is refused, the run's own is taken.
-    const relayed = (principal: string) =>
-      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": sessionOf("run_1"), "x-sand-principal": principal });
-    expect((await relayed("agent:lab-dev")).body.error.message).toBe("the sandbox's identity is not the identity of this run");
+    // The relay names the sandbox's owner: it is required, another owner is refused, the run's own is taken.
+    const relayed = (principal?: string) =>
+      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": sessionOf("run_1"), ...(principal ? { "x-sand-principal": principal } : {}) });
+    expect((await relayed()).body.error.message).toBe("the x-sand-principal header is missing");
+    expect((await relayed("agent:lab-dev")).body.error.message).toBe("the sandbox's owner is not the owner of this run");
     expect((await relayed("agent:footing-dev")).body.result.tools.length).toBeGreaterThan(0);
     expect((await call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
   });
@@ -511,6 +514,137 @@ describe("output tools", () => {
   test("without the tools setting the path is not there", async () => {
     setup();
     expect((await call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(404);
+  });
+});
+
+describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
+  const PERSON_ID = "66666666-6666-6666-6666-666666666666";
+  const ASKER = "user:77777777-7777-7777-7777-777777777777";
+  const AUTHOR_INPUT = { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets.git" };
+  const forPerson = (extra: Record<string, unknown> = {}, as: As = footing, key = "key-1") =>
+    start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID }, ...extra }, as, key);
+  const person: As = { principal: `user:${PERSON_ID}` };
+  const AUTHOR_OUTPUT = { branch: "agent/footing/readme", summary: "Added a README." };
+
+  test("the session is the person's, through Footing, with the run's repository list; the actor is requestedBy", async () => {
+    const { status, body } = await forPerson({ requestedBy: ASKER });
+    expect(status).toBe(202);
+    expect(body).toMatchObject({ status: "running", identity: { mode: "on-behalf-of", subject: PERSON_ID }, requestedBy: ASKER });
+    const session = fakeSession("run_1");
+    expect(session.owner).toBe(`user:${PERSON_ID}`);
+    expect(session.via).toEqual([FOOTING]);
+    expect(session.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft", repositories: ["acme/widgets"] });
+    expect(session.events[0]).toMatchObject({ type: "session.created", actor: ASKER });
+    expect(session.prompts[0]).toMatchObject({ author: ASKER, actorName: null });
+  });
+
+  test("without requestedBy the person is the actor; subject user:<object ID> is the same person", async () => {
+    await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: `user:${PERSON_ID.toUpperCase()}` } });
+    expect(fakeSession("run_1").owner).toBe(`user:${PERSON_ID}`);
+    expect(fakeSession("run_1").prompts[0]!.author).toBe(`user:${PERSON_ID}`);
+    expect((await call("GET", "/v1/runs/run_1", footing)).body.identity).toEqual({ mode: "on-behalf-of", subject: PERSON_ID });
+  });
+
+  test("every later call names the same person and origin: hints, the end, the archive and the sandbox delete", async () => {
+    // The fake Sand answers 404 to a call with another owner or origin, which would make the run resume.
+    await forPerson({ requestedBy: ASKER });
+    sand.finish(sessionOf("run_1"), "Working.");
+    expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "running", resumes: 0 });
+    expect(fakeSession("run_1").prompts[1]!.author).toBe(ASKER);
+    sand.finish(sessionOf("run_1"), JSON.stringify(AUTHOR_OUTPUT));
+    expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "succeeded", resumes: 0, result: { output: AUTHOR_OUTPUT } });
+    await api.settleRuns();
+    expect(fakeSession("run_1").archived).toBe(true);
+    expect(runs.get("run_1")!.sandboxCleanup).toBe("deleted");
+    expect(sand.sandboxDeletes).toEqual([{ sandboxId: runs.get("run_1")!.sandboxId!, actor: ASKER }]);
+  });
+
+  test("cancel stops the person's turn", async () => {
+    await forPerson();
+    expect((await call("POST", "/v1/runs/run_1/cancel", footing)).body.status).toBe("cancelled");
+    expect(fakeSession("run_1").prompts[0]!.final).toBe("canceled");
+  });
+
+  test("a run with no repository list is refused (400); a value that is no repository is invalid_input", async () => {
+    const reader = await start({ agent: "footing", input: INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID } });
+    expect(reader.body).toMatchObject({ status: 400, code: "invalid_request" });
+    expect(reader.body.detail).toContain("repository list");
+    const bad = await start({ agent: "footing", persona: "author", input: { ...AUTHOR_INPUT, repoUrl: "not a repository" }, identity: { mode: "on-behalf-of", subject: PERSON_ID } }, footing, "key-2");
+    expect(bad.body).toMatchObject({ status: 400, code: "invalid_input" });
+    expect(bad.body.errors[0]).toStartWith("/repoUrl: not a repository URL or key");
+    expect(runs.active()).toEqual([]);
+    expect(sand.sessions.size).toBe(0);
+  });
+
+  test("a person runs only for themselves, with no origin service; an agent cannot", async () => {
+    const theirs = await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: engineer.principal } }, engineer);
+    expect(theirs.status).toBe(202);
+    expect(fakeSession(theirs.body.id).owner).toBe(engineer.principal);
+    expect(fakeSession(theirs.body.id).via).toEqual([]);
+    const other = await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID } }, engineer, "key-2");
+    expect(other.body).toMatchObject({ status: 403, code: "forbidden" });
+  });
+
+  test("the run is private: the caller and the person read it; sponsors, auditors and others do not", async () => {
+    await forPerson();
+    expect((await call("GET", "/v1/runs/run_1", footing)).status).toBe(200);
+    expect((await call("GET", "/v1/runs/run_1", person)).status).toBe(200);
+    expect((await call("GET", "/v1/runs/run_1", sponsor)).status).toBe(404);
+    expect((await call("GET", "/v1/runs/run_1", auditor)).status).toBe(404);
+    expect((await call("GET", "/v1/runs/run_1", engineer)).status).toBe(404);
+    expect((await call("GET", "/v1/runs/run_1", other)).status).toBe(404);
+    expect((await call("POST", "/v1/runs/run_1/cancel", sponsor)).status).toBe(404);
+    expect((await call("POST", "/v1/runs/run_1/cancel", person)).body.status).toBe("cancelled");
+  });
+
+  test("the output tools take only the person's sandbox", async () => {
+    setup({ tools: true });
+    await forPerson();
+    const list = (principal: string) =>
+      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": sessionOf("run_1"), "x-sand-principal": principal });
+    expect((await list("agent:footing-dev")).body.error.message).toBe("the sandbox's owner is not the owner of this run");
+    expect((await list(`user:${PERSON_ID}`)).body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(["set_branch", "set_pullRequestUrl", "set_summary", "get_outputs"]);
+  });
+
+  const refusals: [string, number, string, boolean, string][] = [
+    ["grant_required", 403, "the person has no grant for the origin", true, `sand services grant ${FOOTING.slice("service:".length)}`],
+    ["login_required", 409, "no model login", true, "sand login github"],
+    ["policy_required", 400, "policy.git and policy.repositories", false, "repository list"],
+    ["forbidden", 403, "the person is not admitted", false, "Sand refused the run"],
+  ];
+  for (const [code, status, message, retryable, says] of refusals) {
+    test(`Sand's ${status} ${code} at the create is a failed run with the code ${code}`, async () => {
+      sand.createSession = async () => {
+        throw new SandError(status, message, code);
+      };
+      const { body } = await forPerson();
+      expect(body).toMatchObject({ status: "failed", error: { code, retryable } });
+      expect(body.error.message).toContain(says);
+      expect(body.error.message).toContain(message);
+    });
+  }
+
+  test("a grant revoked during the run fails it with grant_required", async () => {
+    await forPerson();
+    sand.waitPrompt = async () => {
+      throw new SandError(403, "the grant was revoked", "grant_required");
+    };
+    expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "failed", error: { code: "grant_required" } });
+  });
+
+  test("an agent's run: the agent owns it, the service is in via, requestedBy is the actor; no repository list", async () => {
+    await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, requestedBy: ASKER });
+    const session = fakeSession("run_1");
+    expect(session.owner).toBe("agent:footing-dev");
+    expect(session.via).toEqual([FOOTING]);
+    expect(session.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft" });
+    expect(session.prompts[0]).toMatchObject({ author: ASKER, actorName: null });
+    // A refusal of an agent's run keeps its code.
+    setup();
+    sand.createSession = async () => {
+      throw new SandError(403, "the identity is not in the list of this host", "forbidden");
+    };
+    expect((await start({ agent: "footing", input: INPUT })).body.error).toMatchObject({ code: "internal", message: "Sand refused the run: the identity is not in the list of this host" });
   });
 });
 

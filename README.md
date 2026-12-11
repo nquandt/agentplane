@@ -32,7 +32,8 @@ and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent
   (`<upstream>__*` for each grant, on the gateway `AGENTPLANE_SAND_GATEWAY`).
 - Typed runs ([docs/runs.md](docs/runs.md), platform ADR 0013): run personas with input and output schemas,
   `POST /v1/runs`, `GET /v1/runs/{id}` with a long poll, cancel, problem+json errors, and `GET /v1/openapi.json`.
-  Services call with the app role `AgentPlane.Invoke`.
+  Services call with the app role `AgentPlane.Invoke`. A run can be a person's work (R-7, `identity.mode:
+  on-behalf-of`): the person's logins in Sand, the run's repository list, private to the caller and the person.
 - Entra sign-in (scope `AgentPlane.Use`; app role `AgentPlane.Invoke` for a service) and a dev sign-in from headers, with a list of dev people for the web app.
 - The web app (`web/dist`) at `/`, and a `Dockerfile`.
 
@@ -127,6 +128,7 @@ on port 8080.
 
 | Agent Plane | Sand | Sand agent host API |
 |---|---|---|
+| Unreleased | 0.23.0 or later for an agent's run; a run for a person (R-7) needs the first Sand release with R-7 (after 0.32.0) and Agent Plane's `SAND_SERVICES` entry with the modes `["agent-host", "app"]` | 1 |
 | 0.9.x | 0.23.0 or later (as 0.8.x; a run's end deletes its sandbox with `DELETE /v1/sandboxes/<id>`) | 1 |
 | 0.8.x | 0.23.0 or later (runs: `policy` R-15, `limits` S5, the host relay R-12) | 1 |
 | 0.3.x | 0.19.1 or later | 1 |

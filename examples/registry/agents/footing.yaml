@@ -32,6 +32,7 @@ runPersonas:
     instructions: author/preamble.md
     tools: { mcp: [github] }
     capabilities: { git: push-branch, pullRequest: draft }   # pushes agent/footing/..., opens draft pull requests
+    repositories: { input: [repoUrl] }   # a run for a person (R-7) may use only the repository of its input
     limits: { timeoutSeconds: 1800, maxTurns: 150 }
 grants:
   - { upstream: github, maxTier: write }

@@ -1,9 +1,11 @@
 /**
- * The Sand API as Agent Plane uses it (sand `docs/agent-host.md`, section 11).
+ * The Sand API as Agent Plane uses it (sand `docs/agent-host.md`, sections 11 and 15).
  *
  * Agent Plane is a client of the public Sand API with an app-only token that has the role `Sand.AgentHost`. Each call
- * names the owner (`x-sand-owner: agent:<identity>`) and the actor (`x-sand-actor`, `x-sand-actor-name`). Sand keeps
- * the transcript; Agent Plane keeps references to it and reads it through this interface. It never copies it.
+ * names the owner: the agent (`x-sand-owner: agent:<identity>`), or, for a run that a person owns (R-7), the person
+ * (`x-sand-on-behalf-of: <object ID>`, and no `x-sand-owner`). It names the actor (`x-sand-actor`,
+ * `x-sand-actor-name`) and the services before Agent Plane (`x-via`). Sand keeps the transcript; Agent Plane keeps
+ * references to it and reads it through this interface. It never copies it.
  *
  * - `HttpSandClient`: the real Sand.
  * - `FakeSand`: in memory, for the tests and a local computer. It has Sand's item shapes and answers after a delay.
@@ -11,9 +13,20 @@
 
 import type { SessionPolicy } from "./runs/policy.ts";
 
-export interface CreateSessionInput {
-  /** The Sand identity name. The owner is `agent:<identity>`. */
+/**
+ * Whose work a call is (sand docs/agent-host.md, sections 3 and 15). The same on every call of one session: Sand
+ * finds a session of a person only through the same person and the same origin (the first service of `x-via`).
+ */
+export interface SandOwner {
+  /** The agent's Sand identity. The owner is `agent:<identity>`, unless `onBehalfOf` is set. */
   identity: string;
+  /** R-7: the object ID of the person who owns the work. Sent as `x-sand-on-behalf-of`, with no `x-sand-owner`. */
+  onBehalfOf?: string | null;
+  /** The services before Agent Plane, first to last (`x-via`; platform ADR 0015, decision 2). Empty: none. */
+  via?: readonly string[];
+}
+
+export interface CreateSessionInput extends SandOwner {
   actor: string;
   actorName?: string | null;
   title: string;
@@ -53,8 +66,7 @@ export interface SandSessionRef {
   sessionId: string;
 }
 
-export interface SendPromptInput {
-  identity: string;
+export interface SendPromptInput extends SandOwner {
   sessionId: string;
   actor: string;
   actorName?: string | null;
@@ -63,8 +75,7 @@ export interface SendPromptInput {
 }
 
 /** Stop the running turn of a session (sand `POST /v1/sessions/<id>/interrupt`). */
-export interface InterruptInput {
-  identity: string;
+export interface InterruptInput extends SandOwner {
   sessionId: string;
   actor: string;
   actorName?: string | null;
@@ -72,8 +83,7 @@ export interface InterruptInput {
   clientRequestId: string;
 }
 
-export interface ReadInput {
-  identity: string;
+export interface ReadInput extends SandOwner {
   sessionId: string;
   /** The reader, for Sand's audit. Optional on a read. */
   actor?: string;
@@ -149,13 +159,15 @@ export interface SandClient {
    * Delete a sandbox (sand `DELETE /v1/sandboxes/<id>`): Sand removes its cloud sandbox, revokes its tokens and removes
    * its record. Only a sandbox of this host and owner. A 404 SandError when it is not there (any more).
    */
-  deleteSandbox(input: { identity: string; sandboxId: string; actor: string }): Promise<void>;
+  deleteSandbox(input: SandOwner & { sandboxId: string; actor: string }): Promise<void>;
 }
 
 export class SandError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Sand's `error.code` (for example `grant_required`), when Sand gave one. */
+    readonly code: string | null = null,
   ) {
     super(message);
     this.name = "SandError";
@@ -176,6 +188,10 @@ interface FakePrompt extends SandOpenPrompt {
 
 interface FakeSession {
   identity: string;
+  /** `agent:<identity>`, or `user:<object ID>` for a session of a person (R-7). */
+  owner: string;
+  /** The services of `x-via` at the create. */
+  via: readonly string[];
   ref: SandSessionRef;
   title: string;
   labels: Record<string, string>;
@@ -279,10 +295,22 @@ export class FakeSand implements SandClient {
     }
   }
 
-  private session(identity: string, sessionId: string): FakeSession {
-    this.checkIdentity(identity);
+  /** The owner of a call as Sand reads it: the person of `x-sand-on-behalf-of`, else `agent:<identity>`. */
+  private ownerOf(owner: SandOwner): string {
+    return owner.onBehalfOf ? `user:${owner.onBehalfOf.toLowerCase()}` : `agent:${owner.identity}`;
+  }
+
+  /**
+   * Sand's lookup of a session: the same owner; for a person, also the same origin (the first service of `x-via`;
+   * sand docs/agent-host.md section 15). Another is a 404.
+   */
+  private session(owner: SandOwner, sessionId: string): FakeSession {
+    if (!owner.onBehalfOf) this.checkIdentity(owner.identity);
     const session = this.sessions.get(sessionId);
-    if (!session || session.identity !== identity) throw new SandError(404, "no such session");
+    const otherOrigin = Boolean(owner.onBehalfOf) && (session?.via[0] ?? null) !== (owner.via?.[0] ?? null);
+    if (!session || session.identity !== owner.identity || session.owner !== this.ownerOf(owner) || otherOrigin) {
+      throw new SandError(404, "no such session");
+    }
     return session;
   }
 
@@ -388,7 +416,7 @@ export class FakeSand implements SandClient {
   }
 
   async cancelPrompt(input: ReadInput & { promptId: string; actor: string }): Promise<void> {
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     const prompt = session.prompts.find((entry) => entry.id === input.promptId);
     if (!prompt) throw new SandError(404, "no such prompt");
     if (prompt.status !== "queued" || prompt.final) throw new SandError(409, "the prompt is not in the queue");
@@ -398,7 +426,7 @@ export class FakeSand implements SandClient {
   }
 
   async archiveSession(input: ReadInput & { actor: string }): Promise<void> {
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     session.archived = true;
     this.log(session, "session.archived", input.actor, {});
   }
@@ -410,21 +438,28 @@ export class FakeSand implements SandClient {
   /** The next this many deletes fail with 503 (Sand down). */
   failDeletes = 0;
 
-  async deleteSandbox(input: { identity: string; sandboxId: string; actor: string }): Promise<void> {
-    this.checkIdentity(input.identity);
+  async deleteSandbox(input: SandOwner & { sandboxId: string; actor: string }): Promise<void> {
+    if (!input.onBehalfOf) this.checkIdentity(input.identity);
     this.checkActor(input.actor);
     this.deleteTries += 1;
     if (this.failDeletes > 0) {
       this.failDeletes -= 1;
       throw new SandError(503, "Sand is not there");
     }
-    const owned = [...this.sessions.values()].some((session) => session.identity === input.identity && session.ref.sandboxId === input.sandboxId);
+    const owner = this.ownerOf(input);
+    const owned = [...this.sessions.values()].some(
+      (session) =>
+        session.owner === owner &&
+        session.identity === input.identity &&
+        session.ref.sandboxId === input.sandboxId &&
+        (!input.onBehalfOf || (session.via[0] ?? null) === (input.via?.[0] ?? null)),
+    );
     if (!owned || this.sandboxDeletes.some((entry) => entry.sandboxId === input.sandboxId)) throw new SandError(404, "no such sandbox");
     this.sandboxDeletes.push({ sandboxId: input.sandboxId, actor: input.actor });
   }
 
   async interrupt(input: InterruptInput): Promise<{ interrupted: true }> {
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     const prompt = session.prompts.find((entry) => entry.status === "processing" && !entry.final);
     if (!prompt) throw new SandError(409, "there is no processing prompt to interrupt without a connected bridge");
     clearTimeout(prompt.timer);
@@ -442,15 +477,22 @@ export class FakeSand implements SandClient {
   }
 
   async createSession(input: CreateSessionInput): Promise<SandSessionRef> {
-    this.checkIdentity(input.identity);
+    if (!input.onBehalfOf) this.checkIdentity(input.identity);
     this.checkActor(input.actor);
-    const key = `${input.identity}/${input.clientRequestId}`;
+    // S7: a session that a host makes for a person carries `policy.git` and `policy.repositories`.
+    if (input.onBehalfOf && (!input.policy?.git || !input.policy.repositories)) {
+      throw new SandError(400, 'a session that an agent host makes for a person needs "policy.git" and "policy.repositories"', "policy_required");
+    }
+    const owner = this.ownerOf(input);
+    const key = `${owner}/${input.identity}/${input.clientRequestId}`;
     const found = this.creates.get(key);
     if (found) return found;
     const n = this.next++;
     const ref = { sandboxId: `sbx-${n}`, sessionId: `ses-${n}` };
     const session: FakeSession = {
       identity: input.identity,
+      owner,
+      via: [...(input.via ?? [])],
       ref,
       title: input.title,
       labels: input.labels,
@@ -467,7 +509,7 @@ export class FakeSand implements SandClient {
       receipts: new Map(),
       listeners: new Set(),
     };
-    this.log(session, "session.created", input.actor, { title: input.title, owner: `agent:${input.identity}` });
+    this.log(session, "session.created", input.actor, { title: input.title, owner });
     this.sessions.set(ref.sessionId, session);
     this.creates.set(key, ref);
     return ref;
@@ -475,7 +517,7 @@ export class FakeSand implements SandClient {
 
   async sendPrompt(input: SendPromptInput) {
     this.checkActor(input.actor);
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     const found = session.receipts.get(input.clientRequestId);
     if (found) return { promptId: found };
     const promptId = `prm-${this.next++}`;
@@ -496,7 +538,7 @@ export class FakeSand implements SandClient {
   }
 
   async transcript(input: ReadInput & { after: number }): Promise<SandTranscript> {
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     const items = [...session.items.values()].filter((entry) => entry.lastSeq > input.after).sort((a, b) => a.lastSeq - b.lastSeq);
     const open = session.prompts.filter((prompt) => !prompt.final).map(({ id, author, content, status, createdAt }) => ({ id, author, content, status, createdAt }));
     const last = session.prompts.at(-1);
@@ -511,7 +553,7 @@ export class FakeSand implements SandClient {
   }
 
   async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     const prompt = session.prompts.find((entry) => entry.id === input.promptId);
     if (!prompt) throw new SandError(404, "no such prompt");
     const status = (): PromptWaitStatus =>
@@ -535,7 +577,7 @@ export class FakeSand implements SandClient {
   }
 
   async events(input: ReadInput & { after: number }) {
-    const session = this.session(input.identity, input.sessionId);
+    const session = this.session(input, input.sessionId);
     const events = session.events.filter((event) => event.seq > input.after);
     return { events, cursor: session.events.length };
   }
@@ -592,7 +634,7 @@ interface SandSnapshot {
   lastSeq?: number;
 }
 
-/** The HTTP client of Sand's host contract (sand `docs/agent-host.md`, section 11). */
+/** The HTTP client of Sand's host contract (sand `docs/agent-host.md`, sections 11 and 15). */
 export class HttpSandClient implements SandClient {
   private readonly baseUrl: string;
   private readonly fetcher: typeof fetch;
@@ -605,15 +647,18 @@ export class HttpSandClient implements SandClient {
   private async call<T>(
     method: string,
     path: string,
-    who: { identity: string; actor?: string; actorName?: string | null },
+    who: SandOwner & { actor?: string; actorName?: string | null },
     body?: unknown,
     extra: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
       authorization: `Bearer ${await this.options.token()}`,
       accept: "application/json",
-      "x-sand-owner": `agent:${who.identity}`,
     };
+    // One owner header: the person (R-7, the person path) or the agent (the agent path).
+    if (who.onBehalfOf) headers["x-sand-on-behalf-of"] = who.onBehalfOf;
+    else headers["x-sand-owner"] = `agent:${who.identity}`;
+    if (who.via && who.via.length > 0) headers["x-via"] = who.via.join(",");
     if (who.actor) headers["x-sand-actor"] = who.actor;
     // A header value is ASCII: send the name URI-encoded when it is not.
     if (who.actor && who.actorName) {
@@ -637,8 +682,8 @@ export class HttpSandClient implements SandClient {
       data = null;
     }
     if (!response.ok) {
-      const message = (data as { error?: { message?: string; code?: string } } | null)?.error;
-      throw new SandError(response.status, message?.message ?? (text.slice(0, 300) || response.statusText));
+      const error = (data as { error?: { message?: string; code?: string } } | null)?.error;
+      throw new SandError(response.status, error?.message ?? (text.slice(0, 300) || response.statusText), error?.code ?? null);
     }
     return data as T;
   }
@@ -721,7 +766,7 @@ export class HttpSandClient implements SandClient {
     await this.call<unknown>("PATCH", this.sessionPath(input.sessionId), input, { archived: true });
   }
 
-  async deleteSandbox(input: { identity: string; sandboxId: string; actor: string }): Promise<void> {
+  async deleteSandbox(input: SandOwner & { sandboxId: string; actor: string }): Promise<void> {
     await this.call<unknown>("DELETE", `/v1/sandboxes/${encodeURIComponent(input.sandboxId)}`, input);
   }
 

@@ -29,6 +29,13 @@ export interface RunRecord {
   caller: string;
   callerName: string | null;
   requestedBy: string | null;
+  /**
+   * The owner of a run that a person owns (`identity.mode: on-behalf-of`, R-7): `user:<object ID>`. Null: the agent
+   * owns the run (`agent:<identity>`).
+   */
+  owner: string | null;
+  /** The repositories of a person's run, as Sand's keys (S7 `policy.repositories`). Null for an agent's run. */
+  repositories: string[] | null;
   correlationId: string | null;
   metadata: Record<string, string>;
   input: unknown;
@@ -77,7 +84,7 @@ export interface RunRecord {
   deadlineAt: string;
 }
 
-const JSON_FIELDS = new Set(["metadata", "input", "error", "output", "outputs", "invalid"]);
+const JSON_FIELDS = new Set(["metadata", "input", "error", "output", "outputs", "invalid", "repositories"]);
 const COLUMNS: Record<keyof RunRecord, string> = {
   id: "id",
   agent: "agent",
@@ -85,6 +92,8 @@ const COLUMNS: Record<keyof RunRecord, string> = {
   caller: "caller",
   callerName: "caller_name",
   requestedBy: "requested_by",
+  owner: "owner",
+  repositories: "repositories",
   correlationId: "correlation_id",
   metadata: "metadata",
   input: "input",
@@ -150,6 +159,8 @@ const ADDED_COLUMNS: [string, string][] = [
   ["sandbox_cleanup", "TEXT"],
   ["sandbox_cleanup_attempts", "INTEGER NOT NULL DEFAULT 0"],
   ["sandbox_cleanup_error", "TEXT"],
+  ["owner", "TEXT"],
+  ["repositories", "TEXT"],
 ];
 
 /** A webhook delivery (Standard Webhooks): one for each change of a run's status. */

@@ -37,8 +37,8 @@ export function conformanceOutputs(input: unknown): { sum: number; explanation: 
 }
 
 export function fakeRunAgent(options: FakeRunAgentOptions) {
-  /** One MCP tool call, as Sand's gateway makes it. Returns the problem, or null. */
-  async function callTool(sessionId: string, identity: string, caller: string, name: string, value: unknown): Promise<string | null> {
+  /** One MCP tool call, as Sand's gateway makes it: `principal` is the sandbox's owner. Returns the problem, or null. */
+  async function callTool(sessionId: string, principal: string, caller: string, name: string, value: unknown): Promise<string | null> {
     const api = options.api();
     if (!api) return "no API";
     const response = await api(
@@ -50,7 +50,7 @@ export function fakeRunAgent(options: FakeRunAgentOptions) {
           "x-agentplane-principal": caller,
           "x-agentplane-roles": "AgentPlane.Invoke",
           "x-sand-session": sessionId,
-          "x-sand-principal": `agent:${identity}`,
+          "x-sand-principal": principal,
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { value } } }),
       }),
@@ -77,7 +77,7 @@ export function fakeRunAgent(options: FakeRunAgentOptions) {
       const tools = options.tools();
       if (!tools || !run) return JSON.stringify(outputs);
       for (const [field, value] of Object.entries(outputs)) {
-        const problem = await callTool(prompt.sessionId, run.identity, tools.caller, `set_${field}`, value);
+        const problem = await callTool(prompt.sessionId, run.owner ?? `agent:${run.identity}`, tools.caller, `set_${field}`, value);
         if (problem) return `I could not set ${field}: ${problem}`;
       }
       return "Done: the outputs are set (a fake answer).";
