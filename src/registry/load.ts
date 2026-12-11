@@ -205,6 +205,11 @@ function readRunPersonas(registry: Registry, out: Map<string, LoadedRunPersona>)
         continue;
       }
       if (!schemas.input || !schemas.output) continue;
+      // The repositories of a person's run (R-7): each named input field is a string property of the input.
+      const properties = (schemas.input.properties ?? {}) as Record<string, { type?: unknown }>;
+      persona.repositories?.input.forEach((field, n) => {
+        if (properties[field]?.type !== "string") error(`repositories.input[${n}]`, `"${field}" is not a string property of the input schema`);
+      });
       const instructions = {
         tools: buildRunInstructions(agent, persona, preamble, skills, schemas.output, "tools"),
         message: buildRunInstructions(agent, persona, preamble, skills, schemas.output, "message"),

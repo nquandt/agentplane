@@ -18,6 +18,8 @@ What is built (build steps a and b of the ADR's amendments):
 
 - Capabilities (`git`, `pullRequest`) sent to Sand as each run's session policy (R-15), and the output tools
   through Sand's host relay (R-12).
+- Runs for a person (R-7, platform ADR 0015 gaps 3 and 4): `identity.mode: "on-behalf-of"`, with the person's
+  logins in Sand, the run's repository list (S7) and a private run ("A run for a person" below).
 
 Not yet: the test form in the web app.
 
@@ -54,6 +56,18 @@ Each path is relative to `agents/<id>/` and must stay inside it. `agentplane che
 - the session instructions (header, tools, preamble, skills, the output rule) are at most 32 KiB.
 
 `tools.mcp` is enforced: the session gets the gateway tools `<upstream>__*` of those upstreams only. Default: none.
+
+`repositories` (optional) is the repository list of a run for a person (R-7, below):
+
+```yaml
+    repositories:
+      input: [repoUrl, rulePackRepo]   # top-level string fields of the input that hold a repository URL or key
+      fixed: [acme/shared-config]      # keys that every run of the persona gets
+```
+
+`agentplane check` refuses a `fixed` entry that is not a repository key (`owner/name`,
+`dev.azure.com/<org>/<project>/<repo>`, `<host>/<path>`), an `input` entry that is not a string property of the input
+schema, and more than 20 in all.
 
 ### Schemas
 
@@ -96,9 +110,10 @@ whose create call names it. The deployment needs (configuration only; an owner d
 
 Then each run session gets `mcp.servers["agentplane"] = { gateway: "agentplane", tools: ["*"] }`; a conversation
 with an agent does not. Agent Plane takes calls only from that caller, finds the run from `x-sand-session` (Sand sets
-it; a sandbox cannot), and, when the relay names the sandbox's identity (`x-sand-principal: agent:<identity>`),
-checks that it is the run's identity. So a session can set only its own run's outputs. Without the two settings the
-agent gives its output as its last message (one JSON object), which Agent Plane reads into the same outputs.
+it; a sandbox cannot), and checks `x-sand-principal`, the owner of the sandbox that Sand's relay names: it must be the
+run's owner (`agent:<identity>`, or `user:<object ID>` for a run for a person). A call without it is refused. So a
+session can set only its own run's outputs. Without the two settings the agent gives its output as its last message
+(one JSON object), which Agent Plane reads into the same outputs.
 
 ## Capabilities and the session policy
 
@@ -119,10 +134,11 @@ runPersonas:
 | `git` | `none`, `read`, `push-branch` | `read` |
 | `pullRequest` | `none`, `draft`, `open` | `none` |
 
-The levels, from the strongest; each only narrows: (1) the platform guard and (2) the Git policy of the agent's Sand
-identity are Sand's, and Sand applies them on top of the session's policy; (3) the agent's `capabilities`; (4) the
-persona's `capabilities`; (5) a profile, for a person-owned run (not built). Agent Plane narrows 3 and 4 and sends
-the result as `policy` with every run's session create, never omitting it:
+The levels, from the strongest; each only narrows (platform ADR 0015, decision 4): (1) the platform guard, (2) the
+credential (the Git policy of the agent's Sand identity, or the person's own Git login) and (3) the person's grant are
+Sand's, and Sand applies them on top of the session's policy; (4) the agent's `capabilities`; (5) the persona's
+`capabilities` and `repositories`; (6) the repositories that the run's input names. Agent Plane narrows 4 to 6 and
+sends the result as `policy` with every run's session create, never omitting it:
 
 | Capability of the run | `policy` |
 | --- | --- |
@@ -130,6 +146,7 @@ the result as `policy` with every run's session create, never omitting it:
 | `git: read` | `git: "read"` |
 | `git: push-branch` | `git: "push-branch"`, `branchPrefix: "agent/<agent>/"` |
 | `pullRequest` | the same value |
+| A run for a person | `repositories`: the run's repository list (Sand S7); not sent for an agent's run |
 
 A persona with `pullRequest: none` gets no MCP server with pull-request tools at all (`github`, `azure-devops`,
 `ado`, `gitlab`, `bitbucket`): Sand refuses pull-request tools by known names only. `agentplane check` refuses a
@@ -148,6 +165,41 @@ agent whose `environments.<env>.entraAgentId` is in any agent's `invoke.services
 `sandDeniesAgentPlaneAudience: true`. Set it only once Sand refuses that identity a token for Agent Plane's
 audience (Sand's audience deny list of the identity). The better fix is a separate identity for production.
 
+## A run for a person (R-7)
+
+A Footing Draft is the engineer's work: it runs with the engineer's logins, on their repositories, and only they and
+Footing read it (platform ADR 0015; sand `docs/agent-host.md` section 15). The caller asks for it with
+`identity: { "mode": "on-behalf-of", "subject": "<object ID>" }` (also `user:<object ID>`). `GET /v1/agents` lists the
+feature `identity.on-behalf-of`.
+
+- **Who may ask.** A caller in the agent's invoke list. A service names any person: Sand checks that the person
+  granted that service. A person names only themselves (`forbidden` else); an agent cannot.
+- **Sand.** Every call of the run (the create, prompts, reads, wait, interrupt, the archive and
+  `DELETE /v1/sandboxes/<id>`) sends `x-sand-on-behalf-of: <object ID>` and no `x-sand-owner`, and
+  `x-via: service:<app ID of the caller>` (none when a person called Agent Plane itself: Agent Plane is then the
+  origin). The session, its sandbox and its usage are the person's; the agent's logins are never used.
+- **The actor** (`x-sand-actor`): `requestedBy` when the caller sent it, else the person. The same rule holds for an
+  agent's run from a service: `requestedBy` is the actor, else the agent; the service is in `x-via`.
+- **The repository list** (S7): the persona's `repositories` (fixed keys and input fields), as Sand's keys. Sand
+  refuses a person's session without it, so Agent Plane refuses the run first: `400 invalid_request` when the persona
+  and the input give none (a persona with `git: none` gets an empty list), `400 invalid_input` when a named field is
+  not a repository URL or key, or the list has more than 20.
+- **Private.** Only the caller who made the run and the person read it and cancel it. Not the agent's sponsors and
+  not the auditors (others get 404).
+- **Sand's refusals** fail the run with a code that says what to do:
+
+| `error.code` | Sand | What to do |
+| --- | --- | --- |
+| `grant_required` | `403`: the person has no grant of the origin that holds (never granted, revoked, ended); also when the person revokes it during the run | The person grants the calling service in Sand (Settings → Services, or `sand services grant <app ID>`), and the caller starts the run again. |
+| `login_required` | `409`: no valid model login, or no Git login for a host of the repositories | The person signs in to Sand (`sand login github-copilot`, `sand login github`). |
+| `policy_required` | `400`: no `policy.git` or `policy.repositories` | A bug or an old Agent Plane: not retryable. |
+| `forbidden` | `403`: the host has no mode `app`, the origin is not a service with the mode `app`, the person is not admitted or never signed in | The operator fixes Sand's `SAND_SERVICES`; the person signs in to Sand once. Not retryable. |
+
+**Sand's setting** (an owner does it): Agent Plane's host entry in `SAND_SERVICES` has the modes
+`["agent-host", "app"]` (deploy profile `"mode": ["agent-host", "app"]`), and the origin service (Footing) has its own
+entry with the mode `app` that the person grants. An entry with only `agent-host` refuses every person's run with
+`forbidden`. It needs a Sand with R-7 (the release after 0.32.0); an agent's run works with older Sand as before.
+
 ## The API
 
 Errors of the run paths are RFC 9457 `application/problem+json`: `{ type, title, status, detail, code, errors? }`.
@@ -157,10 +209,10 @@ Errors of the run paths are RFC 9457 `application/problem+json`: `{ type, title,
 | `invalid_request` | 400 | No `Idempotency-Key`, a body that is not valid, `prompt` (send `input`), an unknown persona, `wait` > 25, a `callback.url` whose host is not registered for the caller. |
 | `invalid_input` | 400 | The input does not match the persona's input schema. `errors` lists each problem. |
 | `unknown_agent` | 400 | No such agent, the agent has no run personas, or no environment of this deployment. |
-| `unsupported_feature` | 400 | `skills`, `output`, `workspace`, `connections`, `mcpServers`, `identity.mode` other than `service`. |
+| `unsupported_feature` | 400 | `skills`, `output`, `workspace`, `connections`, `mcpServers`, an `identity.mode` other than `service` or `on-behalf-of`. |
 | `model_not_allowed` | 400 | `model` is not the persona's `model` or in its `models`. |
 | `unauthorized` | 401 | No sign-in. |
-| `forbidden` | 403 | The caller is not in the agent's invoke list. |
+| `forbidden` | 403 | The caller is not in the agent's invoke list; a person names another person in `identity.subject`. |
 | `not_found` | 404 | No such run, or the caller may not read it. Every artifact. |
 | `idempotency_conflict` | 409 | The same `Idempotency-Key` with another request. |
 
@@ -204,13 +256,15 @@ The run. `?wait=<seconds>` (at most 25) waits for the end. `Retry-After` while t
 ```
 
 Statuses: `queued`, `running`, `resuming`, `succeeded`, `failed`, `cancelled`, `timed_out`. `error.code` of a run:
-`no_output`, `output_invalid`, `provider_error`, `timeout`, `cancelled`, `internal`.
+`no_output`, `output_invalid`, `provider_error`, `timeout`, `cancelled`, `internal`; for a run for a person also
+`grant_required`, `login_required`, `policy_required` and `forbidden` (above). `retryable` is false for `cancelled`,
+`policy_required` and `forbidden`.
 
 `expiresAt`: the run is kept at least until then, 7 days after its end (`AGENTPLANE_RUN_RETENTION_DAYS`, at least
 7); `null` while it is active. Nothing deletes runs yet: the date is the promise to the caller (R-4).
 
-Who can read a run: the caller who made it, the agent's sponsors, and the auditors (`AgentPlane.Auditor`). Others
-get 404.
+Who can read a run: the caller who made it, the agent's sponsors, and the auditors (`AgentPlane.Auditor`). A run for
+a person: the caller who made it and the person only. Others get 404.
 
 ### `POST /v1/runs/{id}/cancel`
 
@@ -324,8 +378,8 @@ A run's sandbox is for that run only. When the run reaches a final status (`succ
 
 1. Agent Plane stores the run first: its status, its outputs and its error. The delete never comes before them.
 2. It archives the Sand session (best effort), then deletes the sandbox: `DELETE /v1/sandboxes/<sandbox ID>`
-   (sand `docs/service-callers.md`) with `x-sand-owner: agent:<identity>` and the run's actor as `x-sand-actor`
-   (`agent:<identity>` for a service's run, `user:<object ID>` for a person's). Sand removes the cloud sandbox,
+   (sand `docs/service-callers.md`) with the run's owner headers (`x-sand-owner: agent:<identity>`, or
+   `x-sand-on-behalf-of` for a person's run, and `x-via`) and the run's actor as `x-sand-actor`. Sand removes the cloud sandbox,
    revokes its tokens and removes its record. Sand's 404 (the sandbox is gone already) counts as done.
 3. The run's record has `sandboxCleanup`: `pending`, then `deleted`; `failed` when the delete failed (with the error
    and the number of tries); `kept` with `AGENTPLANE_RUN_SANDBOX_CLEANUP=keep`. The API's view of the run does not
@@ -361,6 +415,7 @@ With dev sign-in: `x-agentplane-principal: service:<app ID>` and `x-agentplane-r
 
 A run uses the model login of the agent's Sand identity: an administrator signs in GitHub Copilot once for the
 identity (`sand admin agent-login <identity> github-copilot`, sand `docs/agent-host.md` §12), with a service account.
+A run for a person uses the person's own logins (`login_required` when they are missing).
 
 ## Conformance
 

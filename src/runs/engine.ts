@@ -20,7 +20,7 @@
  *   and the sweep tries again, up to `MAX_CLEANUP_ATTEMPTS` tries in all.
  */
 import type { SessionPolicy } from "./policy.ts";
-import type { SandClient, SandItem, SandStoredItem } from "../sand.ts";
+import type { SandClient, SandItem, SandOwner, SandStoredItem } from "../sand.ts";
 import { SandError } from "../sand.ts";
 import { validateJson, type JsonSchema } from "./json-schema.ts";
 import { hintPrompt, resumePrompt, type OutputMode } from "./instructions.ts";
@@ -72,16 +72,63 @@ export interface EngineOptions {
 }
 
 /**
- * The actor of the calls to Sand that Agent Plane makes for a run. Sand takes only `user:<object ID>` or
- * `agent:<id>` (sand docs/agent-host.md, "The actor"), so a service's run is the agent acting on its own: no person
- * is behind it. The service stays in the actor's name and in the run's own record.
+ * Whose work the calls of a run are, in Sand (sand docs/agent-host.md, sections 3 and 15; platform ADR 0015, decision
+ * 2). The same on every call of the run:
+ * - the owner: the agent (`x-sand-owner: agent:<identity>`), or the person of a run that a person owns (R-7;
+ *   `x-sand-on-behalf-of: <object ID>`);
+ * - `via`: the service that called Agent Plane (`service:<app ID>`), the origin. None when a person called Agent Plane
+ *   (its own web app): Agent Plane is then the origin.
  */
-export const actorOf = (run: Pick<RunRecord, "caller" | "identity">): string =>
-  run.caller.startsWith("service:") ? `agent:${run.identity}` : run.caller;
+export const sandOwner = (run: Pick<RunRecord, "caller" | "identity" | "owner">): SandOwner => ({
+  identity: run.identity,
+  onBehalfOf: run.owner ? run.owner.slice("user:".length) : null,
+  via: run.caller.startsWith("service:") ? [run.caller] : [],
+});
 
-/** The display name of the actor: for a service, its name or its principal (`service:<app ID>`). */
-export const actorNameOf = (run: Pick<RunRecord, "caller" | "callerName">): string | null =>
-  run.caller.startsWith("service:") ? (run.callerName ?? run.caller) : run.callerName;
+/**
+ * The actor of the calls to Sand that Agent Plane makes for a run: who asked (ADR 0015 gap 4). Sand takes only
+ * `user:<object ID>` or `agent:<id>` (sand docs/agent-host.md, "The actor"). For a service, the person that it names
+ * in `requestedBy`; else the person who owns the run, else the agent itself (the service is in `x-via`). A person
+ * who calls Agent Plane is the actor.
+ */
+export const actorOf = (run: Pick<RunRecord, "caller" | "identity" | "requestedBy" | "owner">): string =>
+  run.caller.startsWith("service:") ? (run.requestedBy ?? run.owner ?? `agent:${run.identity}`) : run.caller;
+
+/**
+ * The display name of the actor: a person's own name when the person called; the service's name (or principal) when
+ * the agent acts for a service; none for a person that a service names (Agent Plane does not know the name).
+ */
+export const actorNameOf = (run: Pick<RunRecord, "caller" | "callerName" | "identity" | "requestedBy" | "owner">): string | null => {
+  if (!run.caller.startsWith("service:")) return run.callerName;
+  return actorOf(run).startsWith("agent:") ? (run.callerName ?? run.caller) : null;
+};
+
+/**
+ * Sand's refusals of a run (sand docs/agent-host.md section 15, "Errors"), as run errors that say what to do. Null:
+ * another error.
+ */
+function refusal(run: RunRecord, error: SandError): RunError | null {
+  const origin = run.caller.startsWith("service:") ? `the service ${run.callerName ? `"${run.callerName}" (${run.caller})` : run.caller}` : "Agent Plane";
+  const appId = run.caller.startsWith("service:") ? run.caller.slice("service:".length) : "agentplane";
+  switch (error.code) {
+    case "grant_required":
+      return {
+        code: "grant_required",
+        message: `the person has no grant in Sand for ${origin} (never granted, revoked or ended): the person grants it in Sand (Settings → Services, or "sand services grant ${appId}"), then starts the run again. Sand: ${error.message}`,
+      };
+    case "login_required":
+      return {
+        code: "login_required",
+        message: `the person has no valid model login, or no Git login for a repository of the run, in Sand: the person signs in to Sand (for example "sand login github-copilot" and "sand login github"), then starts the run again. The agent's logins are never used for a person. Sand: ${error.message}`,
+      };
+    case "policy_required":
+      return { code: "policy_required", message: `Sand needs the Git policy and the repository list of a person's run: ${error.message}` };
+    case "forbidden":
+      return { code: "forbidden", message: `Sand refused the run: ${error.message}` };
+    default:
+      return null;
+  }
+}
 
 export async function stableId(scope: string, value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${scope}\n${value}`));
@@ -184,7 +231,7 @@ export class RunEngine {
     if (!current || !isTerminal(current.status) || !current.sandboxId) return;
     const attempts = current.sandboxCleanupAttempts + 1;
     try {
-      await this.options.sand.deleteSandbox({ identity: current.identity, sandboxId: current.sandboxId, actor: actorOf(current) });
+      await this.options.sand.deleteSandbox({ ...sandOwner(current), sandboxId: current.sandboxId, actor: actorOf(current) });
     } catch (error) {
       if (!(error instanceof SandError && error.status === 404)) {
         const message = error instanceof Error ? error.message : String(error);
@@ -222,7 +269,7 @@ export class RunEngine {
 
   private async archive(run: RunRecord) {
     try {
-      await this.options.sand.archiveSession({ identity: run.identity, sessionId: run.sessionId!, actor: actorOf(run) });
+      await this.options.sand.archiveSession({ ...sandOwner(run), sessionId: run.sessionId!, actor: actorOf(run) });
     } catch {
       // Best effort: Sand stops an idle sandbox by itself.
     }
@@ -233,11 +280,11 @@ export class RunEngine {
     if (!run.sessionId || !run.promptId) return;
     const sand = this.options.sand;
     try {
-      await sand.interrupt({ identity: run.identity, sessionId: run.sessionId, actor: actorOf(run), clientRequestId: await stableId("run-stop", `${run.id}/${run.promptId}`) });
+      await sand.interrupt({ ...sandOwner(run), sessionId: run.sessionId, actor: actorOf(run), clientRequestId: await stableId("run-stop", `${run.id}/${run.promptId}`) });
     } catch (error) {
       if (!(error instanceof SandError && error.status === 409)) return;
       try {
-        await sand.cancelPrompt({ identity: run.identity, sessionId: run.sessionId, promptId: run.promptId, actor: actorOf(run) });
+        await sand.cancelPrompt({ ...sandOwner(run), sessionId: run.sessionId, promptId: run.promptId, actor: actorOf(run) });
       } catch {
         // The prompt ended meanwhile.
       }
@@ -252,7 +299,7 @@ export class RunEngine {
     try {
       if (!run.sessionId) {
         const ref = await sand.createSession({
-          identity: run.identity,
+          ...sandOwner(run),
           actor: actorOf(run),
           actorName: actorNameOf(run),
           title: session.title,
@@ -269,7 +316,7 @@ export class RunEngine {
       if (!run.promptId) {
         const resume = run.resumes > 0;
         const { promptId } = await sand.sendPrompt({
-          identity: run.identity,
+          ...sandOwner(run),
           sessionId: run.sessionId!,
           actor: actorOf(run),
           actorName: actorNameOf(run),
@@ -283,6 +330,9 @@ export class RunEngine {
     } catch (error) {
       // Sand is down or busy: the run stays queued, and the next read tries again (same request IDs).
       if (error instanceof SandError && (error.status >= 500 || error.status === 429)) return run;
+      // A person's run (R-7): Sand's refusal says what the person or the operator must do.
+      const refused = run.owner && error instanceof SandError ? refusal(run, error) : null;
+      if (refused) return this.fail(run, "failed", refused);
       const message = error instanceof Error ? error.message : String(error);
       return this.fail(run, "failed", { code: "internal", message: `Sand refused the run: ${message}` });
     }
@@ -305,13 +355,13 @@ export class RunEngine {
   /** The state of the run's prompt in Sand, and what it means for the run. */
   private async check(run: RunRecord): Promise<RunRecord> {
     const sand = this.options.sand;
-    const who = { identity: run.identity, sessionId: run.sessionId!, actor: actorOf(run) };
+    const who = { ...sandOwner(run), sessionId: run.sessionId!, actor: actorOf(run) };
     let status;
     try {
       ({ status } = await sand.waitPrompt({ ...who, promptId: run.promptId!, timeoutSeconds: 0 }));
     } catch (error) {
       if (error instanceof SandError && error.status === 404) return this.resume(run, { code: "internal", message: "the Sand session of the run is gone" }, true);
-      return run;
+      return this.revoked(run, error) ?? run;
     }
     if (status === "running") return this.heartbeat(run);
     if (status === "failed") {
@@ -336,10 +386,10 @@ export class RunEngine {
   private async heartbeat(run: RunRecord): Promise<RunRecord> {
     let cursor: number;
     try {
-      ({ cursor } = await this.options.sand.events({ identity: run.identity, sessionId: run.sessionId!, actor: actorOf(run), after: run.activitySeq }));
+      ({ cursor } = await this.options.sand.events({ ...sandOwner(run), sessionId: run.sessionId!, actor: actorOf(run), after: run.activitySeq }));
     } catch (error) {
       if (error instanceof SandError && error.status === 404) return this.resume(run, { code: "internal", message: "the Sand session of the run is gone" }, true);
-      return run;
+      return this.revoked(run, error) ?? run;
     }
     const now = this.now();
     if (cursor > run.activitySeq) return this.save(run, { activitySeq: cursor, activityAt: now.toISOString() });
@@ -348,6 +398,15 @@ export class RunEngine {
     if (now.getTime() - since < limit) return run;
     await this.stop(run);
     return this.resume(run, { code: "internal", message: `the Sand session had no activity for ${Math.round(limit / 1000)} s` }, false);
+  }
+
+  /**
+   * The person revoked the grant of the origin during the run (R-7): Sand ends the sessions on that grant and answers
+   * each later call with `403 grant_required`. The run fails with that error; any other error leaves it as it is.
+   */
+  private revoked(run: RunRecord, error: unknown): RunRecord | null {
+    if (!run.owner || !(error instanceof SandError) || error.code !== "grant_required") return null;
+    return this.fail(run, "failed", refusal(run, error)!);
   }
 
   /** Resume the run (amendment 8): a resume prompt in the same session, or in a new one. `start` sends it. */
@@ -372,7 +431,7 @@ export class RunEngine {
     const session = this.options.session(run);
     if (!session) return this.fail(run, "failed", { code: "internal", message: `the persona "${run.persona}" is gone from the registry` });
     const sand = this.options.sand;
-    const who = { identity: run.identity, sessionId: run.sessionId!, actor: actorOf(run) };
+    const who = { ...sandOwner(run), sessionId: run.sessionId!, actor: actorOf(run) };
     if (session.mode === "message") {
       let items: SandStoredItem[];
       try {
@@ -418,7 +477,7 @@ export class RunEngine {
       let status: string;
       try {
         ({ status } = await this.options.sand.waitPrompt({
-          identity: run.identity,
+          ...sandOwner(run),
           sessionId: run.sessionId!,
           actor: actorOf(run),
           promptId: run.promptId,

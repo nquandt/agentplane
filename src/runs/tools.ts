@@ -7,7 +7,8 @@
  * Agent Plane serves the tools as a small MCP server (streamable HTTP, JSON answers only) at `/v1/run-tools/mcp`.
  * Sand reaches it through the relay of Agent Plane's agent-host entry (R-12, `mcp: true`; sand docs/agent-host.md
  * section 14): Sand's managed identity signs in, `x-sand-session` names the session, which gives the run, and
- * `x-sand-principal` names the sandbox's agent identity, which must be the run's.
+ * `x-sand-principal` names the owner of the sandbox, which must be the run's owner: `agent:<identity>`, or
+ * `user:<object ID>` for a run that a person owns (R-7). A call without `x-sand-principal` is refused.
  */
 import { validateJson, type JsonSchema } from "./json-schema.ts";
 import { isTerminal, type RunRecord, type RunStore } from "./store.ts";
@@ -146,10 +147,10 @@ function rpcError(id: JsonRpc["id"], code: number, message: string, status = 200
 }
 
 /**
- * The MCP endpoint of the output tools. `sessionId` is Sand's session (the gateway's `x-sand-session` header); the
- * caller is already checked (Sand's app ID).
+ * The MCP endpoint of the output tools. `sessionId` is Sand's session (the gateway's `x-sand-session` header) and
+ * `principal` the owner of the sandbox (`x-sand-principal`); the caller is already checked (Sand's app ID).
  */
-export async function handleRunTools(request: Request, sessionId: string | null, options: RunToolsOptions, principal: string | null = null): Promise<Response> {
+export async function handleRunTools(request: Request, sessionId: string | null, options: RunToolsOptions, principal: string | null): Promise<Response> {
   if (request.method === "GET" || request.method === "DELETE") return new Response(null, { status: 405, headers: { allow: "POST" } });
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   let message: JsonRpc;
@@ -178,9 +179,10 @@ export async function handleRunTools(request: Request, sessionId: string | null,
 
   const run = sessionId ? options.store.bySession(sessionId) : null;
   if (!run) return rpcError(id, -32001, sessionId ? "this Sand session is not an Agent Plane run" : "the x-sand-session header is missing");
-  // The relay names the sandbox's agent identity: it must be the run's (a second check besides the session).
-  if (principal !== null && principal.toLowerCase() !== `agent:${run.identity}`.toLowerCase()) {
-    return rpcError(id, -32001, "the sandbox's identity is not the identity of this run");
+  // The relay names the owner of the sandbox: it must be the run's (a second check besides the session).
+  if (!principal) return rpcError(id, -32001, "the x-sand-principal header is missing");
+  if (principal.toLowerCase() !== (run.owner ?? `agent:${run.identity}`).toLowerCase()) {
+    return rpcError(id, -32001, "the sandbox's owner is not the owner of this run");
   }
   const output = options.output(run);
   if (!output) return rpcError(id, -32001, `the persona "${run.persona}" of the run is gone from the registry`);

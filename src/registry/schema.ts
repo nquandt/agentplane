@@ -109,6 +109,21 @@ export const RunTools = z
   })
   .strict();
 
+/**
+ * The repositories of a run that a person owns (R-7; platform ADR 0015, decision 4; Sand S7 `policy.repositories`).
+ * Sand lets such a run's sandbox use only these repositories, and refuses the session without the list.
+ * - `input`: top-level fields of the input whose string value is a repository URL or key (for example `repoUrl`). A
+ *   field that the input leaves out adds nothing.
+ * - `fixed`: repository keys that every run of the persona gets (`owner/name`, `dev.azure.com/<org>/<project>/<repo>`,
+ *   `<host>/<path>`).
+ */
+export const RunRepositories = z
+  .object({
+    input: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "must be the name of a top-level input field")).max(20).default([]),
+    fixed: z.array(z.string().min(1).max(300)).max(20).default([]),
+  })
+  .strict();
+
 /** Git through Sand's Git proxy: none, clone and fetch, or push to branches under `agent/<agent>/` only. */
 export const GitCapability = z.enum(["none", "read", "push-branch"]);
 /** Pull requests: no pull-request tool, draft pull requests only, or open pull requests. */
@@ -149,6 +164,8 @@ export const RunPersona = z
     tools: RunTools.default({ shell: true, web: true, mcp: [] }),
     /** Git and pull requests of its runs: at most the agent's `capabilities`. Sand enforces them (session policy). */
     capabilities: Capabilities.default(DEFAULT_CAPABILITIES),
+    /** The repositories of a run that a person owns (R-7, Sand S7). Not set: such a run is refused, unless `git: none`. */
+    repositories: RunRepositories.optional(),
     limits: RunLimits.default({ timeoutSeconds: 900, hints: 3 }),
     /** The default model. Not set: the default of the deployment (AGENTPLANE_SAND_MODEL), else Sand's. */
     model: ModelRef.optional(),

@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import type { Problem, Registry } from "./load.ts";
-import { narrowCapabilities, PULL_REQUEST_UPSTREAMS, widens } from "../runs/policy.ts";
+import { MAX_REPOSITORIES, narrowCapabilities, PULL_REQUEST_UPSTREAMS, repositoryKey, widens } from "../runs/policy.ts";
 
 export function checkRegistry(registry: Registry): Problem[] {
   const problems: Problem[] = [];
@@ -75,6 +75,15 @@ export function checkRegistry(registry: Registry): Problem[] {
       });
       if (persona.capabilities.pullRequest !== "none" && persona.capabilities.git !== "push-branch") {
         warning(file, `${at}.capabilities`, `pullRequest "${persona.capabilities.pullRequest}" with git "${persona.capabilities.git}": the agent cannot push the branch of a pull request`);
+      }
+      // The repositories of a person's run (R-7, Sand S7): keys that Sand takes. The input fields: readRunPersonas.
+      if (persona.repositories) {
+        persona.repositories.fixed.forEach((entry, n) => {
+          if (!repositoryKey(entry)) error(file, `${at}.repositories.fixed[${n}]`, `"${entry}" is not a repository key (owner/name, dev.azure.com/<org>/<project>/<repo> or <host>/<path>)`);
+        });
+        if (persona.repositories.fixed.length + persona.repositories.input.length > MAX_REPOSITORIES) {
+          error(file, `${at}.repositories`, `at most ${MAX_REPOSITORIES} repositories in all (Sand's limit of a session policy)`);
+        }
       }
       if (!persona.tools.shell || !persona.tools.web) {
         warning(file, `${at}.tools`, "Sand has no tool profile yet (S4): shell and web set to false are instructions only");

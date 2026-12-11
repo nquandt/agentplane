@@ -12,7 +12,7 @@ import type { AgentDefinition, RunPersona } from "../registry/schema.ts";
 import { securityHeaders } from "../web.ts";
 import { MAX_WAIT_SECONDS, RunEngine, type RunSession } from "./engine.ts";
 import { runMcpServers, runPrompt } from "./instructions.ts";
-import { narrowCapabilities, sessionPolicy } from "./policy.ts";
+import { MAX_REPOSITORIES, narrowCapabilities, repositoryKey, sessionPolicy } from "./policy.ts";
 import { validateJson, type JsonSchema } from "./json-schema.ts";
 import { outputState } from "./tools.ts";
 import { callbackProblem, type WebhookCaller, type Webhooks } from "./webhooks.ts";
@@ -60,7 +60,10 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}): 
 }
 
 /** What the run API offers (`features` of `GET /v1/agents`). */
-export const FEATURES = ["input.schema", "output.schema", "output.partial", "identity.service", "wait", "callback", "resume"] as const;
+export const FEATURES = ["input.schema", "output.schema", "output.partial", "identity.service", "identity.on-behalf-of", "wait", "callback", "resume"] as const;
+
+/** The owner modes of `identity.mode`: the agent's own work, or a person's (R-7). */
+const IDENTITY_MODES = ["service", "on-behalf-of"];
 
 /** Fields of Footing's first contract that a run persona holds now (platform ADR 0013, amendment 5). */
 const PERSONA_FIELDS = ["prompt", "skills", "output"] as const;
@@ -83,7 +86,21 @@ export const RunRequest = z
     metadata: z.record(MetadataKey, z.string().max(256)).refine((value) => Object.keys(value).length <= 16, "at most 16 keys").optional(),
     model: z.object({ provider: z.string().min(1).max(64), name: z.string().min(1).max(128).optional() }).strict().optional(),
     limits: z.object({ timeoutSeconds: z.int().min(1).max(86_400).optional(), maxTurns: z.int().min(1).max(1000).optional() }).strict().optional(),
-    identity: z.object({ mode: z.string() }).loose().optional(),
+    /**
+     * The owner of the run: `service`, the agent's own work (the default); `on-behalf-of`, the work of the person in
+     * `subject` (an object ID, or `user:<object ID>`), with the person's logins in Sand (R-7, docs/runs.md).
+     */
+    identity: z
+      .discriminatedUnion("mode", [
+        z.object({ mode: z.literal("service") }).loose(),
+        z
+          .object({
+            mode: z.literal("on-behalf-of"),
+            subject: z.string().regex(/^(user:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "must be the person's object ID, or user:<object ID>"),
+          })
+          .strict(),
+      ])
+      .optional(),
     /** A webhook for each change of status (docs/runs.md, "Webhooks"). The host must be registered for the caller. */
     callback: z.object({ url: z.string().min(1).max(2048) }).strict().optional(),
   })
@@ -188,8 +205,8 @@ export function runSession(registry: Registry, gateway: string, run: RunRecord, 
   if (!found) return null;
   const { persona, loaded } = found;
   const agent = registry.agents.get(run.agent)!;
-  // The agent, then the persona: each only narrows (src/runs/policy.ts). Sand adds the platform guard and the
-  // identity's Git policy.
+  // The agent, then the persona: each only narrows (src/runs/policy.ts). Sand adds the platform guard, the identity's
+  // Git policy or the person's login, and the person's grant.
   const capabilities = narrowCapabilities(agent.capabilities, persona.capabilities);
   const servers = runMcpServers(persona, gateway, capabilities.pullRequest) ?? {};
   if (toolsGateway) servers[toolsGateway] = { gateway: toolsGateway, tools: ["*"] };
@@ -202,8 +219,52 @@ export function runSession(registry: Registry, gateway: string, run: RunRecord, 
     ...(Object.keys(servers).length > 0 ? { mcp: { servers } } : {}),
     labels: runLabels(run),
     title: `run ${persona.id}: ${run.id}`.slice(0, 200),
-    policy: sessionPolicy(agent.id, capabilities),
+    policy: sessionPolicy(agent.id, capabilities, run.repositories),
   };
+}
+
+/**
+ * The repositories of a run that a person owns (levels 5 and 6 of src/runs/policy.ts): the persona's `fixed` keys and
+ * the repositories that its `input` fields name, as Sand's keys. Sand refuses such a session without a list (S7), so
+ * a run with none is refused here, unless it has no Git at all (`git: none`: an empty list).
+ */
+function personRepositories(agent: AgentDefinition, persona: RunPersona, input: unknown): string[] {
+  const config = persona.repositories ?? { fixed: [], input: [] };
+  const values = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const keys = new Map<string, string>();
+  const problems: string[] = [];
+  for (const entry of config.fixed) {
+    const key = repositoryKey(entry);
+    if (key) keys.set(key.toLowerCase(), key);
+  }
+  for (const field of config.input) {
+    const value = values[field];
+    if (value === undefined || value === null) continue;
+    const key = typeof value === "string" ? repositoryKey(value) : null;
+    if (key) keys.set(key.toLowerCase(), key);
+    else problems.push(`/${field}: not a repository URL or key (owner/name, dev.azure.com/<org>/<project>/<repo> or <host>/<path>)`);
+  }
+  if (problems.length > 0) throw new Problem("invalid_input", "the input names a repository that Agent Plane cannot read", problems);
+  if (keys.size > MAX_REPOSITORIES) throw new Problem("invalid_input", `a run for a person has at most ${MAX_REPOSITORIES} repositories; this one has ${keys.size}`);
+  if (keys.size === 0 && narrowCapabilities(agent.capabilities, persona.capabilities).git !== "none") {
+    throw new Problem(
+      "invalid_request",
+      `a run for a person needs its repository list (Sand S7), and the run persona "${persona.id}" with this input gives none: the persona names the repositories in "repositories" (fixed keys or input fields)`,
+    );
+  }
+  return [...keys.values()];
+}
+
+/**
+ * The owner of a run with `identity.mode: on-behalf-of` (R-7): `user:<object ID>`. A service names any person: Sand
+ * checks the person's grant to that service. A person can start a run only for themselves (Agent Plane is then the
+ * origin, and the person grants Agent Plane in Sand). An agent cannot.
+ */
+function personOwner(subject: string, caller: Caller): string {
+  const objectId = subject.toLowerCase().replace(/^user:/, "");
+  if (caller.serviceId) return `user:${objectId}`;
+  if (caller.userId && caller.userId === objectId) return `user:${objectId}`;
+  throw new Problem("forbidden", caller.userId ? "a person can start a run on behalf of themselves only" : "an agent cannot start a run on behalf of a person");
 }
 
 /** The canonical form of a request, for the idempotency check. */
@@ -239,7 +300,7 @@ export function runView(run: RunRecord, output?: JsonSchema | null, retentionDay
     status: run.status,
     ...(run.requestedBy ? { requestedBy: run.requestedBy } : {}),
     ...(run.correlationId ? { correlationId: run.correlationId } : {}),
-    identity: { mode: "service" as const },
+    identity: run.owner ? { mode: "on-behalf-of" as const, subject: run.owner.slice("user:".length) } : { mode: "service" as const },
     metadata: run.metadata,
     input: run.input,
     ...(run.model ? { model: run.model } : {}),
@@ -256,13 +317,20 @@ export function runView(run: RunRecord, output?: JsonSchema | null, retentionDay
     missing: state.missing,
     invalid: Object.entries(state.invalid).map(([field, problems]) => ({ field, problems })),
     result: run.status === "succeeded" ? { output: run.output, ...(run.text ? { text: run.text } : {}), artifacts: [] } : null,
-    error: terminal && run.error ? { ...run.error, retryable: run.error.code !== "cancelled" } : null,
+    error: terminal && run.error ? { ...run.error, retryable: !NOT_RETRYABLE.includes(run.error.code) } : null,
   };
 }
 
-/** May this caller read the run? The caller who made it, the agent's sponsors, and the auditors. */
+/** Run errors that the same request cannot mend: the caller cancelled, or Sand refused the run for good. */
+const NOT_RETRYABLE = ["cancelled", "forbidden", "policy_required"];
+
+/**
+ * May this caller read the run? An agent's run: the caller who made it, the agent's sponsors, and the auditors. A
+ * person's run (R-7) is private: the caller who made it and the person only.
+ */
 function canReadRun(registry: Registry, run: RunRecord, caller: Caller): boolean {
   if (run.caller === caller.principal) return true;
+  if (run.owner) return run.owner === caller.principal;
   if (caller.roles.includes(AUDITOR_ROLE)) return true;
   const agent = registry.agents.get(run.agent);
   return Boolean(agent && caller.userId && agent.sponsors.includes(caller.userId));
@@ -295,6 +363,10 @@ export function createRunsApi(options: RunsOptions) {
       for (const field of LATER_FIELDS) {
         if (record[field] !== undefined) throw new Problem("unsupported_feature", `"${field}" is not supported by this version of Agent Plane`);
       }
+      const mode = (record.identity as { mode?: unknown } | null | undefined)?.mode;
+      if (mode !== undefined && !IDENTITY_MODES.includes(mode as string)) {
+        throw new Problem("unsupported_feature", `identity.mode "${String(mode)}": Agent Plane runs the agent's own work ("service") or a person's ("on-behalf-of")`);
+      }
     }
     const parsed = RunRequest.safeParse(data);
     if (!parsed.success) {
@@ -303,9 +375,6 @@ export function createRunsApi(options: RunsOptions) {
         "the request is not valid",
         parsed.error.issues.map((issue) => `${issue.path.join(".") || "(body)"}: ${issue.message}`),
       );
-    }
-    if (parsed.data.identity && parsed.data.identity.mode !== "service") {
-      throw new Problem("unsupported_feature", `identity.mode "${parsed.data.identity.mode}": Agent Plane runs an agent's work only (mode "service")`);
     }
     return parsed.data;
   }
@@ -324,10 +393,12 @@ export function createRunsApi(options: RunsOptions) {
     if (!loaded) throw new Problem("internal", `the run persona "${persona.id}" is not loaded`);
     const identity = sandIdentity(agent, options.environment);
     if (!identity) throw new Problem("unknown_agent", `the agent "${agent.id}" has no environment "${options.environment}"`);
-
     if (req.input === undefined) throw new Problem("invalid_input", "the request has no input", ["(input): required"]);
     const inputProblems = validateJson(loaded.input, req.input);
     if (inputProblems.length > 0) throw new Problem("invalid_input", "the input does not match the input schema of the persona", inputProblems);
+    // R-7: a person's run is the person's work, in their Sand context, on the repositories of the run only.
+    const owner = req.identity?.mode === "on-behalf-of" ? personOwner(req.identity.subject, caller) : null;
+    const repositories = owner ? personRepositories(agent, persona, req.input) : null;
 
     let model: string | null = persona.model ?? null;
     if (req.model) {
@@ -354,6 +425,8 @@ export function createRunsApi(options: RunsOptions) {
       caller: caller.principal,
       callerName: caller.name,
       requestedBy: req.requestedBy?.toLowerCase() ?? null,
+      owner,
+      repositories,
       correlationId: req.correlationId ?? null,
       metadata: req.metadata ?? {},
       input: req.input,

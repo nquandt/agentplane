@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { createApi } from "../src/api.ts";
+import { createApi, type Api } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
+import { RunStore } from "../src/runs/store.ts";
 import { HttpSandClient, SandError } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
 import { EXAMPLE, PERSON, LAB_TEAM } from "./helpers.ts";
@@ -19,6 +20,8 @@ const receipts = new Map<string, any>();
 const items: { item: any; firstSeq: number; lastSeq: number; promptId: string | null }[] = [];
 const prompts: { id: string; author: string; content: string; status: string; createdAt: string; clientRequestId: string }[] = [];
 let refuse: number | null = null;
+/** Sand's `error.code` of a refusal. */
+let refuseCode = "forbidden";
 
 function finish(promptId: string, text: string) {
   const prompt = prompts.find((entry) => entry.id === promptId)!;
@@ -37,7 +40,7 @@ const server = Bun.serve({
     const url = new URL(request.url);
     const text = await request.text();
     seen.push({ method: request.method, path: url.pathname + url.search, headers: Object.fromEntries(request.headers), body: text ? JSON.parse(text) : undefined });
-    if (refuse) return Response.json({ error: { code: "forbidden", message: "the identity is not in the list of this host" } }, { status: refuse });
+    if (refuse) return Response.json({ error: { code: refuseCode, message: "the identity is not in the list of this host" } }, { status: refuse });
     const parts = url.pathname.split("/").filter(Boolean);
     if (request.method === "POST" && url.pathname === "/v1/sessions") {
       const body = JSON.parse(text);
@@ -109,6 +112,7 @@ beforeEach(() => {
   receipts.clear();
   seq = 0;
   refuse = null;
+  refuseCode = "forbidden";
   client = new HttpSandClient({ baseUrl: `http://127.0.0.1:${server.port}/`, token: async () => "test-token", model: "anthropic/claude-x" });
 });
 
@@ -250,5 +254,65 @@ describe("the chat API on HttpSandClient", () => {
       }),
     );
     expect(response.status).toBe(502);
+  });
+});
+
+describe("runs on HttpSandClient: the owner headers of every call (R-7)", () => {
+  const FOOTING = "service:00000000-0000-0000-0000-00000000f001";
+  const PERSON_ID = "66666666-6666-6666-6666-666666666666";
+  const ASKER = "user:77777777-7777-7777-7777-777777777777";
+  const INPUT = { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets" };
+
+  function runsApi() {
+    return createApi({
+      registry: () => registry,
+      authenticate: devAuthenticator(),
+      conversations: { store: new ConversationStore(), sand: client, environment: "dev" },
+      runs: { store: new RunStore(":memory:"), newId: () => "run_1", log: () => {} },
+    });
+  }
+  const asFooting = { "x-agentplane-principal": FOOTING, "x-agentplane-roles": "AgentPlane.Invoke", "content-type": "application/json" };
+  async function run(api: Api, body: Record<string, unknown>) {
+    const response = await api(new Request("http://local/v1/runs", { method: "POST", headers: { ...asFooting, "idempotency-key": "k1" }, body: JSON.stringify(body) }));
+    return (await response.json()) as any;
+  }
+  const read = async (api: Api) => (await (await api(new Request("http://local/v1/runs/run_1", { headers: asFooting }))).json()) as any;
+
+  test("a person's run: x-sand-on-behalf-of, x-via and the actor on every call, never x-sand-owner; the policy has the repositories", async () => {
+    const api = runsApi();
+    expect((await run(api, { agent: "footing", persona: "author", input: INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID }, requestedBy: ASKER })).status).toBe("running");
+    finish(prompts[0]!.id, "Working.");
+    expect((await read(api)).status).toBe("running");
+    finish(prompts[1]!.id, JSON.stringify({ branch: "agent/footing/readme", summary: "Added a README." }));
+    expect((await read(api)).status).toBe("succeeded");
+    await api.settleRuns();
+    const calls = seen.map((entry) => `${entry.method} ${entry.path.split("?")[0]}`);
+    // The create, both prompts, the reads, the archive and the sandbox delete.
+    expect(calls).toEqual(expect.arrayContaining(["POST /v1/sessions", "POST /v1/sessions/ses_1/prompts", "GET /v1/sessions/ses_1/items", "PATCH /v1/sessions/ses_1", "DELETE /v1/sandboxes/sbx_1"]));
+    expect(calls.filter((call) => call === "POST /v1/sessions/ses_1/prompts")).toHaveLength(2);
+    for (const entry of seen) {
+      expect(entry.headers).toMatchObject({ "x-sand-on-behalf-of": PERSON_ID, "x-via": FOOTING, "x-sand-actor": ASKER });
+      expect(entry.headers).not.toHaveProperty("x-sand-owner");
+    }
+    expect(seen[0]!.body.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft", repositories: ["acme/widgets"] });
+  });
+
+  test("an agent's run: x-sand-owner and x-via on every call, no x-sand-on-behalf-of, no repository list", async () => {
+    const api = runsApi();
+    await run(api, { agent: "footing", persona: "author", input: INPUT });
+    expect((await read(api)).status).toBe("running");
+    for (const entry of seen) {
+      expect(entry.headers).toMatchObject({ "x-sand-owner": "agent:footing-dev", "x-via": FOOTING, "x-sand-actor": "agent:footing-dev" });
+      expect(entry.headers).not.toHaveProperty("x-sand-on-behalf-of");
+    }
+    expect(seen[0]!.body.policy).not.toHaveProperty("repositories");
+  });
+
+  test("Sand's grant_required becomes a run error that tells the person to grant Footing", async () => {
+    refuse = 403;
+    refuseCode = "grant_required";
+    const body = await run(runsApi(), { agent: "footing", persona: "author", input: INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID } });
+    expect(body).toMatchObject({ status: "failed", error: { code: "grant_required", retryable: true } });
+    expect(body.error.message).toContain("sand services grant 00000000-0000-0000-0000-00000000f001");
   });
 });

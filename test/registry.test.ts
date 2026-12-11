@@ -206,6 +206,15 @@ ${persona("    tools: { mcp: [github], shell: false }\n    skills: [../../secret
     expect(messages(registryDir({ ...files, "agents/x.yaml": denied }))).toEqual(["warning: agents/caller.yaml invoke.services: a service can only start runs, and the agent has no run personas"]);
   });
 
+  test("repositories (R-7): fixed entries are repository keys; input entries are string fields of the input", () => {
+    const files = (repositories: string) => ({ "pools.yaml": POOLS, "agents/x.yaml": agentYaml("x", persona(`    repositories: ${repositories}\n`)), "agents/x/ask/in.json": IN, "agents/x/ask/out.json": OUT });
+    expect(messages(registryDir(files("{ input: [q], fixed: [acme/tools, dev.azure.com/org/project/repo] }")))).toEqual([]);
+    expect(messages(registryDir(files("{ fixed: [acme] }")))).toEqual([
+      'error: agents/x.yaml runPersonas[0].repositories.fixed[0]: "acme" is not a repository key (owner/name, dev.azure.com/<org>/<project>/<repo> or <host>/<path>)',
+    ]);
+    expect(messages(registryDir(files("{ input: [nope] }")))).toEqual(['error: agents/x.yaml runPersonas[0].repositories.input[0]: "nope" is not a string property of the input schema']);
+  });
+
   test("schemas outside the subset are refused", () => {
     const root = registryDir({
       "pools.yaml": POOLS,

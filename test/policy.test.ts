@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runMcpServers } from "../src/runs/instructions.ts";
-import { narrowCapabilities, sessionPolicy, widens } from "../src/runs/policy.ts";
+import { narrowCapabilities, repositoryKey, sessionPolicy, widens } from "../src/runs/policy.ts";
 import { RunPersona } from "../src/registry/schema.ts";
 
 describe("session policy (R-15)", () => {
@@ -14,6 +14,29 @@ describe("session policy (R-15)", () => {
     expect(sessionPolicy("footing", { git: "none", pullRequest: "none" })).toEqual({ git: "none", pullRequest: "none" });
     expect(sessionPolicy("footing", { git: "read", pullRequest: "none" })).toEqual({ git: "read", pullRequest: "none" });
     expect(sessionPolicy("footing", { git: "push-branch", pullRequest: "open" })).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "open" });
+  });
+
+  test("a repository URL or key becomes Sand's repository key (S7); anything else is null", () => {
+    const cases: [string, string | null][] = [
+      ["https://github.com/acme/widgets", "acme/widgets"],
+      ["https://user:token@github.com/acme/widgets.git", "acme/widgets"],
+      ["git@github.com:acme/widgets.git", "acme/widgets"],
+      ["acme/widgets", "acme/widgets"],
+      ["github.com/acme/widgets", "acme/widgets"],
+      ["https://dev.azure.com/org/project/_git/repo", "dev.azure.com/org/project/repo"],
+      ["https://org.visualstudio.com/DefaultCollection/project/_git/repo", "dev.azure.com/org/project/repo"],
+      ["https://dev.azure.com/org/_git/repo", "dev.azure.com/org/repo/repo"],
+      ["dev.azure.com/org/project/repo", "dev.azure.com/org/project/repo"],
+      ["https://gitlab.example.com/group/sub/name.git", "gitlab.example.com/group/sub/name"],
+      ["https://github.com/acme", null],
+      ["https://github.com/acme/widgets/tree/main", null],
+      ["widgets", null],
+      ["file:///tmp/repo", null],
+      ["acme/*", null],
+      ["", null],
+    ];
+    for (const [text, key] of cases) expect([text, repositoryKey(text)]).toEqual([text, key]);
+    expect(sessionPolicy("footing", { git: "read", pullRequest: "none" }, ["acme/widgets"])).toEqual({ git: "read", pullRequest: "none", repositories: ["acme/widgets"] });
   });
 
   test("pullRequest none: no pull-request upstream among the MCP servers", () => {

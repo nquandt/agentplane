@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Feature (R-7, platform ADR 0015 gaps 3 and 4): a run for a person. `POST /v1/runs` takes
+  `identity: { mode: "on-behalf-of", subject: "<object ID>" }` (also `user:<object ID>`); `GET /v1/agents` lists the
+  feature `identity.on-behalf-of`. A service in the invoke list names any person (Sand checks the person's grant to
+  it); a person names only themselves; an agent cannot. Every Sand call of such a run (create, prompts, reads, wait,
+  interrupt, archive, `DELETE /v1/sandboxes/<id>`) sends `x-sand-on-behalf-of` and no `x-sand-owner`, and
+  `x-via: service:<app ID of the caller>` (none when a person called Agent Plane itself). The session policy carries
+  `repositories` (Sand S7) from the new run persona field `repositories` (`input` fields and `fixed` keys); a run for a
+  person with no repository list is refused with `400 invalid_request` (a persona with `git: none` gets `[]`). The run
+  is private: only its caller and the person read and cancel it (not the sponsors, not the auditors). The run view
+  gives `identity: { mode: "on-behalf-of", subject }`. Sand's refusals become run errors that say what to do:
+  `grant_required` (also when the person revokes the grant during the run), `login_required`, `policy_required`,
+  `forbidden`; `retryable` is false for `policy_required` and `forbidden`. docs/runs.md, "A run for a person".
+- Change (ADR 0015 gap 4): the Sand actor of a service's run is its `requestedBy` when it sent one (then with no
+  actor name), else the agent as before; every Sand call of a service's run sends `x-via: service:<app ID>`.
+- Change: the output tools refuse a call without `x-sand-principal`, and the principal must be the run's owner
+  (`agent:<identity>`, or `user:<object ID>` for a person's run). Sand's relay sends it on every call.
+- Upgrade: an agent's run works with Sand 0.23.0 or later as before. A run for a person needs the first Sand release
+  with R-7 (after 0.32.0) and, in Sand's `SAND_SERVICES`, Agent Plane's host entry with
+  `"modes": ["agent-host", "app"]` (deploy profile `"mode": ["agent-host", "app"]`) and the origin service (Footing)
+  with the mode `app`; each person grants the origin service in Sand. A registry persona that runs for a person needs
+  `repositories` (for Footing: `input: [repoUrl, rulePackRepo]` on `author`, `input: [repoUrl]` on `publish`). The
+  run store gets the columns `owner` and `repositories` at the start (no migration step).
 - Docs: README status, the release (manual runs need `--ref v<tag>`, OIDC on GitHub-hosted runners, the
   `PLATFORM_DASHBOARD_*` settings are secrets), `AGENTPLANE_VERSION`, the modules and phases of docs/design.md, and
   no references to the history before the public repository.
