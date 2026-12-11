@@ -83,7 +83,7 @@ The run gives `outputs`, `missing` and `invalid` in every state, also `failed`.
 
 **How the tools reach the session.** Agent Plane serves them as an MCP server (streamable HTTP, JSON answers) at
 `/v1/run-tools/mcp`, and Sand reaches it through the relay of Agent Plane's own agent-host entry (R-12; sand
-`docs/agent-host.md` section 14, nquandt/sand #245). Only the sandboxes of that host reach it, and only a session
+`docs/agent-host.md` section 14). Only the sandboxes of that host reach it, and only a session
 whose create call names it. The deployment needs (configuration only; an owner does it):
 
 1. In Sand's `SAND_SERVICES`, Agent Plane's agent-host entry gets a relay:
@@ -370,7 +370,8 @@ suite's agent (`conformance`, run persona `sum`), then runs `bun run conformance
 Every required scenario must pass.
 
 nquandt/footing is a separate repository and CI does not check it out, so the suite is vendored in `vendor/footing`
-at the commit in `vendor/footing/PIN`. A contract change reaches Agent Plane only when the pin moves:
+at the commit in `vendor/footing/PIN`. The current pin names a commit of Footing's history before its public
+repository; the next re-vendor pins a commit of nquandt/footing. A contract change reaches Agent Plane only when the pin moves:
 `bun scripts/vendor-footing.ts <footing checkout> <commit>`.
 
 On the fake Sand, the agent of a run sets its outputs through the output tools (`POST /v1/run-tools/mcp` as Sand's

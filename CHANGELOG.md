@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Docs: README status, the release (manual runs need `--ref v<tag>`, OIDC on GitHub-hosted runners, the
+  `PLATFORM_DASHBOARD_*` settings are secrets), `AGENTPLANE_VERSION`, the modules and phases of docs/design.md, and
+  no references to the history before the public repository.
+
 ## 0.9.3 (2026-12-10)
 
 - Web: no extra page scroll from the copy buttons. The "Copied" status text of a copy button is screen-reader only

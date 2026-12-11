@@ -1,6 +1,7 @@
 # The chat API (Teams semantics)
 
-Status: contract for phase 1b (2026-12-04). The server (`src/api.ts`) and the web app (`web/`) both follow this
+Status: contract for phase 1b (2026-12-04), with threads where people talk (0.6.0). Typed runs are in
+[runs.md](runs.md). The server (`src/api.ts`) and the web app (`web/`) both follow this
 page. Change this page first when the contract changes.
 
 Agent Plane follows the chat semantics of Microsoft Teams, so that the Teams SDK connector (phase 3) maps to it
