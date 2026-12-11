@@ -1,8 +1,8 @@
 /**
  * The JSON Schema subset of a run persona's input and output schemas (docs/runs.md, "Schemas"). Copied from Footing's
- * contract package (footing@a4bef1f `packages/agent-run-contract/src/json-schema.ts`), so that a schema that one host
- * takes, the other takes too. Enough to describe structured data, small enough for every model provider's strict
- * structured-output mode.
+ * contract package (footing v0.3.0, f734490, `packages/agent-run-contract/src/json-schema.ts`), so that a schema that
+ * one host takes, the other takes too. Enough to describe structured data, small enough for every model provider's
+ * strict structured-output mode.
  */
 
 export type JsonSchema = { [key: string]: unknown };
