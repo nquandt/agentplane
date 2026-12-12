@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0
+
 - Feature (R-7, platform ADR 0015 gaps 3 and 4): a run for a person. `POST /v1/runs` takes
   `identity: { mode: "on-behalf-of", subject: "<object ID>" }` (also `user:<object ID>`); `GET /v1/agents` lists the
   feature `identity.on-behalf-of`. A service in the invoke list names any person (Sand checks the person's grant to
