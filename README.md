@@ -144,7 +144,8 @@ and Agent Plane has an open pull request for it.
 Agent Plane deploys alone, into its own resource group (platform ADR 0008). The Azure
 resources and the settings of the deployment (the environment variables above, and the scale: 0 to 1 replica, HTTP
 scaling with the default cooldown of 300 s) are in `infra/main.bicep`; `bun scripts/deploy.ts` drives it (platform
-ADR 0010). The registry only stores images: no ACR Task builds them (`az acr build` is not used).
+ADR 0010). The image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane` (ADR 0016): public, so the app pulls
+it with no credential. No Azure Container Registry is used, and no ACR Task builds images.
 
 ### A deploy by hand, without CI (`--build local`)
 
@@ -154,15 +155,14 @@ and Docker with `buildx`.
 1. Write a profile, outside the repository: a copy of [`examples/deploy-profile.json`](examples/deploy-profile.json)
    with the tenant's values. It has identifiers only, never a credential. There are no defaults: a missing required
    field stops the deploy before any change, and names the field.
-2. The first time (the owner; it makes the AcrPull role assignment, so it needs Owner or User Access Administrator):
-   `bun scripts/deploy.ts --config <profile> --base-only` makes or updates the registry, the identity, the log
-   workspace, the environment, the storage account and its file share.
+2. The first time (the owner): `bun scripts/deploy.ts --config <profile> --base-only`
+   makes or updates the identity, the log workspace, the environment, the storage account and its file share.
 3. `bun scripts/deploy.ts --config <profile> --dry-run --tag v<version>` shows the changes
    (`az deployment group what-if`) and changes nothing.
 4. `bun scripts/deploy.ts --config <profile> --tag v<version> --build local` builds the image with the local
-   `docker buildx` (linux/amd64, one manifest), pushes it after `az acr login` when the tag is not in the registry,
-   and deploys. Without `--build local` the deploy builds no image: a missing `agentplane:<tag>` stops it and says
-   how to get it.
+   `docker buildx` (linux/amd64, one manifest), pushes it to `ghcr.io/nquandt/agentplane` when the tag is not there
+   (run `docker login ghcr.io` first), and deploys. Without `--build local` the deploy builds no image: a missing
+   `ghcr.io/nquandt/agentplane:<tag>` stops it and says how to get it.
 
 | Profile field | Required | The setting |
 | --- | --- | --- |
@@ -183,10 +183,10 @@ the deploy.
 ### Release (CI)
 
 Push a tag `v<version>` (the version in `package.json`): the workflow `release.yml` tests, builds the image
-`agentplane:v<version>` with GitHub Actions (job `image`, on a GitHub-hosted runner, `docker/build-push-action` with
-the GitHub Actions cache), pushes it to Agent Plane's own registry, and deploys it with
+`ghcr.io/nquandt/agentplane:v<version>` with GitHub Actions (job `image`, on a GitHub-hosted runner, `docker/build-push-action`
+with the GitHub Actions cache, pushed to GHCR with the workflow's token), and deploys it with
 `bun scripts/deploy.ts --config <profile>`. A manual run of the workflow redeploys a tag (the image of a tag in the
-registry is not built again). The environment `poc` accepts tag refs only, so a manual run names the tag twice:
+GHCR is not built again). The environment `poc` accepts tag refs only, so a manual run names the tag twice:
 `gh workflow run release.yml --ref v<version> -f tag=v<version>`. The profile is the secret `AGENTPLANE_POC_PROFILE` of the environment `poc` (the JSON of
 the profile); without it the workflow stops. A webhook secret named by `secretEnv` is added to the `env` of the deploy
 step, from an environment secret of the same name.
@@ -194,9 +194,8 @@ step, from an environment secret of the same name.
   has a federated credential for the environment `poc` of this repository (subject
   `repo:<owner>/agentplane:environment:poc`). `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` are
   environment secrets of `poc` (an environment variable of the same name is the fallback, not masked in the logs).
-- Before the deploy, the release workflow deletes old images (`scripts/registry-cleanup.ts`), to keep the registry
-  under the 10 GB of the Basic SKU: the newest 10 version tags, the tag being deployed and the live image stay; other
-  tags and untagged manifests go (`az acr repository delete`). A redeploy of an older tag builds its image again.
+- The package `ghcr.io/nquandt/agentplane` must be public (the app pulls it with no credential). A redeploy of a tag
+  that is in GHCR does not build it again.
 - A release deploys only the app: the deploy app is Contributor of the group. `--base-only` is the owner's (above).
 
 The image has no agent registry. The `nquandt/agents` repository publishes the definitions to `/data/registry` on

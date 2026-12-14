@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  IMAGE_REPOSITORY,
   localBuildCommand,
   missingImageMessage,
   parseArgs,
@@ -25,7 +26,7 @@ const PROFILE: Profile = {
 };
 const CALLER = "service:00000000-0000-0000-0000-000000000004";
 const HOOK = { caller: CALLER, hosts: ["hooks.example"], audience: "api://00000000-0000-0000-0000-000000000005" };
-const NAMES = { registry: "agentplanex", storage: "agentplanestx" };
+const NAMES = { storage: "agentplanestx" };
 
 describe("scripts/deploy.ts", () => {
   test("parseArgs takes the flags and refuses an unknown one or a missing value", () => {
@@ -40,12 +41,17 @@ describe("scripts/deploy.ts", () => {
     expect(parseArgs(["--tag", "v1.0.0", "--build", "local"])).toEqual({ tag: "v1.0.0", build: "local", baseOnly: false, dryRun: false });
     expect(() => parseArgs(["--build", "acr"])).toThrow("--build must be local");
     expect(() => parseArgs(["--build"])).toThrow("--build needs a value");
-    expect(localBuildCommand("r.azurecr.io/agentplane:v1.0.0")).toEqual([
-      "docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "--tag", "r.azurecr.io/agentplane:v1.0.0", "--push", ".",
+    expect(localBuildCommand("ghcr.io/nquandt/agentplane:v1.0.0")).toEqual([
+      "docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "--tag", "ghcr.io/nquandt/agentplane:v1.0.0", "--push", ".",
     ]);
-    const message = missingImageMessage("r.azurecr.io/agentplane:v1.0.0");
+    const message = missingImageMessage("ghcr.io/nquandt/agentplane:v1.0.0");
     expect(message).toContain("release.yml");
     expect(message).toContain("--build local");
+    expect(message).toContain("docker login ghcr.io");
+  });
+
+  test("the image is in the GitHub Container Registry, not in an Azure registry", () => {
+    expect(IMAGE_REPOSITORY).toBe("ghcr.io/nquandt/agentplane");
   });
 
   test("readProfile: no defaults; a missing required field is named", () => {
@@ -111,7 +117,6 @@ describe("scripts/deploy.ts", () => {
   test("resourceNames keeps the names of the old deploy-poc.sh (sha256 of <subscription>/<group>)", () => {
     // printf '%s/%s' 00000000-0000-0000-0000-000000000000 rg-agentplane | sha256sum | cut -c1-8
     expect(resourceNames("00000000-0000-0000-0000-000000000000", "rg-agentplane")).toEqual({
-      registry: "agentplane697854e9",
       storage: "agentplanest697854e9",
     });
   });
@@ -124,17 +129,17 @@ describe("scripts/deploy.ts", () => {
   });
 
   test("templateParameters: base mode deploys no app; app mode has the tag and the status", () => {
-    const base = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: true, tag: "v1", acrPullAssignmentName: "live-name", status: null });
+    const base = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: true, tag: "v1", status: null });
     expect(base.deployBase).toEqual({ value: true });
     expect(base.deployApp).toEqual({ value: false });
-    expect(base.acrPullAssignmentName).toEqual({ value: "live-name" });
     expect(base.platformStatusKey).toEqual({ value: "" });
-    const app = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: false, tag: "v1", acrPullAssignmentName: "", status: { key: HEX, ids: HEX } });
+    const app = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: false, tag: "v1", status: { key: HEX, ids: HEX } });
     expect(app.deployBase).toEqual({ value: false });
     expect(app.deployApp).toEqual({ value: true });
     expect(app.imageTag).toEqual({ value: "v1" });
     expect(app.platformStatusKey).toEqual({ value: HEX });
-    expect(app.registryName).toEqual({ value: "agentplanex" });
+    expect(app).not.toHaveProperty("registryName");
+    expect(app).not.toHaveProperty("acrPullAssignmentName");
     // The optional settings not in the profile are empty: the template leaves their variables out.
     for (const name of ["switchboardUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup", "webhooks"]) {
       expect(app[name]).toEqual({ value: "" });
@@ -145,7 +150,7 @@ describe("scripts/deploy.ts", () => {
   test("templateParameters carries the run cleanup, the webhooks and their secrets", () => {
     const profile = readProfile({ ...PROFILE, runSandboxCleanup: "keep", webhooks: [{ ...HOOK, secretEnv: "HOOK_SECRET" }] });
     const webhooks = webhookSettings(profile, { HOOK_SECRET: SECRET });
-    const app = templateParameters({ profile, names: NAMES, baseOnly: false, tag: "v1", acrPullAssignmentName: "", status: null, webhooks });
+    const app = templateParameters({ profile, names: NAMES, baseOnly: false, tag: "v1", status: null, webhooks });
     expect(app.runSandboxCleanup).toEqual({ value: "keep" });
     expect(app.webhooks).toEqual({ value: JSON.stringify([{ ...HOOK, secretEnv: "HOOK_SECRET" }]) });
     expect(app.webhookSecrets).toEqual({ value: { list: [{ env: "HOOK_SECRET", secret: "webhook-secret-1", value: SECRET }] } });
@@ -154,7 +159,7 @@ describe("scripts/deploy.ts", () => {
   test("the template has a parameter for each one that templateParameters gives", async () => {
     const template = await Bun.file(new URL("../infra/main.bicep", import.meta.url)).text();
     const declared = new Set([...template.matchAll(/^param (\w+) /gm)].map((match) => match[1]));
-    const given = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: false, tag: "v1", acrPullAssignmentName: "", status: null });
+    const given = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: false, tag: "v1", status: null });
     for (const name of Object.keys(given)) expect(declared.has(name)).toBe(true);
   });
 });
