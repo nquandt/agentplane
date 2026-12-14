@@ -198,7 +198,7 @@ feature `identity.on-behalf-of`.
 **Sand's setting** (an owner does it): Agent Plane's host entry in `SAND_SERVICES` has the modes
 `["agent-host", "app"]` (deploy profile `"mode": ["agent-host", "app"]`), and the origin service (Footing) has its own
 entry with the mode `app` that the person grants. An entry with only `agent-host` refuses every person's run with
-`forbidden`. It needs a Sand with R-7 (the release after 0.32.0); an agent's run works with older Sand as before.
+`forbidden`. It needs Sand 0.33.0 or later (R-7); an agent's run works with older Sand as before.
 
 ## The API
 
@@ -367,7 +367,7 @@ are due.
    request for it are idempotent. The caller's own rule (no change after the deadline and 10 minutes) is the
    backstop for a run that Agent Plane cannot move on.
 4. The deadline (`createdAt` + `timeoutSeconds`) is checked at each read: after it the run is `timed_out` (`timeout`)
-   and the turn is stopped. With `AGENTPLANE_SAND_SESSION_LIMITS=1` (Sand S5, after sand 0.22.0) Sand gets
+   and the turn is stopped. With `AGENTPLANE_SAND_SESSION_LIMITS=1` (Sand S5, sand 0.23.0 and later) Sand gets
    `limits` too and stops the turn by itself, also when nobody reads the run.
 5. At the end Agent Plane archives the Sand session (best effort) and deletes the run's sandbox (below).
 

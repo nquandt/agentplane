@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: the README status names 0.10.x. `docs/api.md` lists `GET /healthz`, `GET /v1/conversations` and
+  `GET /v1/agents/{id}/access`. `docs/runs.md` names Sand 0.33.0 for a run for a person (R-7) and Sand 0.23.0 for S5.
+
 ## 0.10.1
 
 - Change (platform ADR 0016): the image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane:<tag>`, pushed

@@ -4,7 +4,7 @@ Agent Plane owns agents: their definitions, their identities, who may talk to th
 runs agents on [Sand](https://github.com/nquandt/sand) compute, and agents get tools through
 [Switchboard](https://github.com/nquandt/switchboard). Orchestra and Teams are its clients.
 
-Status: **0.9.x**: the chat API (phase 1b), threads with mentions, and typed runs for services. The design and the decisions are in the platform repository:
+Status: **0.10.x**: the chat API (phase 1b), threads with mentions, and typed runs for services, also runs for a person (R-7). The design and the decisions are in the platform repository:
 [docs/agent-plane.md](https://github.com/nquandt/platform/blob/main/docs/agent-plane.md),
 [ADR 0006](https://github.com/nquandt/platform/blob/main/docs/adr/0006-private-work-is-the-person-shared-work-is-the-agent.md)
 and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent-plane-owns-agents.md).
