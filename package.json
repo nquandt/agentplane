@@ -14,8 +14,11 @@
     "conformance": "bun vendor/footing/agent-run-http/conformance-cli.ts",
     "typecheck": "tsc --noEmit"
   },
+  "workspaces": ["packages/*"],
   "dependencies": {
+    "@agentplane/handoff": "workspace:*",
     "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
     "jose": "^6.3.1",
     "zod": "^4.6.7"
   },

@@ -3,11 +3,11 @@
 //
 // Two modes, because the deploy app of the release workflow is only Contributor of the group:
 // - deployBase=true (the owner, `bun scripts/deploy.ts --base-only`): the identity, the log workspace, the Container
-//   Apps environment, the storage account, its file share and the environment storage.
+//   Apps environment, the storage account, its file share and the private Blob replica container.
 // - deployApp=true (each release): only the container app. The base resources are read as `existing`.
 //
 // The image is in the GitHub Container Registry (ADR 0016): public, so the app pulls it with no credential.
-// The storage account allows a shared key: an SMB mount of Azure Files needs the account key.
+// The storage account allows a shared key: Azure Files uses SMB, and Litestream uses the key for Blob Storage.
 
 param location string = resourceGroup().location
 @description('The storage account name: "agentplanest<suffix>".')
@@ -16,6 +16,8 @@ param identityName string = 'agentplane-id'
 param environmentName string = 'agentplane-env'
 param logsName string = 'agentplane-logs'
 param shareName string = 'agentplane'
+@description('The private Blob container for the Litestream replica.')
+param replicaContainerName string = 'sqlite'
 param appName string = 'agentplane'
 
 param deployBase bool = false
@@ -52,6 +54,7 @@ param platformStatusKey string = ''
 param platformDashboardIds string = ''
 
 var tags = { product: 'agentplane' }
+var replicaPath = 'agentplane'
 var imageRepository = 'ghcr.io/nquandt/agentplane'
 var statusOn = !empty(platformStatusKey) && !empty(platformDashboardIds)
 
@@ -99,6 +102,9 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = if (deployBase
     supportsHttpsTrafficOnly: true
   }
 }
+resource storageExisting 'Microsoft.Storage/storageAccounts@2023-05-01' existing = if (deployApp) {
+  name: storageName
+}
 
 resource fileService 'Microsoft.Storage/storageAccounts/fileServices@2023-05-01' existing = if (deployBase) {
   parent: storage
@@ -109,6 +115,16 @@ resource share 'Microsoft.Storage/storageAccounts/fileServices/shares@2023-05-01
   parent: fileService
   name: shareName
   properties: { shareQuota: 5 }
+}
+resource blobServiceNew 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' existing = if (deployBase) {
+  parent: storage
+  name: 'default'
+}
+
+resource replicaContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = if (deployBase) {
+  parent: blobServiceNew
+  name: replicaContainerName
+  properties: { publicAccess: 'None' }
 }
 
 resource environmentStorage 'Microsoft.App/managedEnvironments/storages@2024-03-01' = if (deployBase) {
@@ -170,13 +186,13 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
       }
       secrets: concat(
         statusOn ? [{ name: 'platform-status-key', value: platformStatusKey }] : [],
-        map(webhookSecrets.?list ?? [], s => { name: s.secret, value: s.value })
+        map(webhookSecrets.?list ?? [], s => { name: s.secret, value: s.value }),
+        [{ name: 'litestream-account-key', value: storageExisting!.listKeys().keys[0].value }]
       )
     }
     template: {
-      // Scale to zero: no request for the cooldown (300 s, the default of the platform), no replica. Each request is
-      // served from Sand and the store, so a cold start loses nothing (docs/design.md, "Scale to zero"). At most one
-      // replica: SQLite on the file share has one writer.
+      // Scale to zero: no request for the cooldown (300 s, the default of the platform), no replica. The database is
+      // local; the Blob lease elects one writer. The registry remains on the file share and maxReplicas stays one.
       scale: {
         minReplicas: 0
         maxReplicas: 1
@@ -201,8 +217,13 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
               { name: 'AGENTPLANE_REGISTRY', value: '/data/registry' }
               { name: 'AGENTPLANE_VERSION', value: imageTag }
               { name: 'AGENTPLANE_ENVIRONMENT', value: 'dev' }
-              { name: 'AGENTPLANE_DB', value: '/data/agentplane.db' }
-              { name: 'AGENTPLANE_DB_JOURNAL', value: 'delete' }
+              { name: 'AGENTPLANE_DB', value: '/var/lib/agentplane/agentplane.db' }
+              { name: 'AGENTPLANE_LEGACY_DB', value: '/data/agentplane.db' }
+              { name: 'AGENTPLANE_REPLICA_ACCOUNT', value: storageName }
+              { name: 'AGENTPLANE_REPLICA_CONTAINER', value: replicaContainerName }
+              { name: 'AGENTPLANE_REPLICA_PATH', value: replicaPath }
+              { name: 'LITESTREAM_REPLICA_URL', value: 'abs://${storageName}@${replicaContainerName}/${replicaPath}' }
+              { name: 'LITESTREAM_AZURE_ACCOUNT_KEY', secretRef: 'litestream-account-key' }
               { name: 'AGENTPLANE_TENANT_ID', value: tenantId }
               { name: 'AGENTPLANE_CLIENT_ID', value: clientId }
               { name: 'AGENTPLANE_SAND_URL', value: sandUrl }

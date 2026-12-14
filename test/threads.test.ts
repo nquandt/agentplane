@@ -30,7 +30,7 @@ const files: string[] = [];
 
 /** The fake Sand is manual: a turn runs until the test ends it with `settle`. */
 function setup(options: { path?: string; sand?: FakeSand } = {}) {
-  store = new ConversationStore(options.path ?? ":memory:", { journal: "delete" });
+  store = new ConversationStore(options.path ?? ":memory:");
   sand = options.sand ?? new FakeSand({ manual: true });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand, environment: "dev" } });
 }
