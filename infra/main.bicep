@@ -29,6 +29,8 @@ param sandUrl string
 param sandAudience string
 @description('Optional: Switchboard, woken with Sand (src/wake.ts). Empty: no Switchboard ping.')
 param switchboardUrl string = ''
+@description('Optional: Sand\'s web app (https://<host>). The run view links the Sand session of a run (<URL>/s/<session ID>). Empty: no link.')
+param sandWebUrl string = ''
 @description('The name of Agent Plane\'s agent-host entry in Sand\'s SAND_SERVICES, whose relay reaches the output tools (docs/runs.md). Empty: a run\'s output is its last message.')
 param runToolsGateway string = ''
 @description('service:<app ID of Sand\'s managed identity>: the only caller of the output tools. Used with runToolsGateway.')
@@ -208,6 +210,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
               { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
             ],
             empty(switchboardUrl) ? [] : [{ name: 'AGENTPLANE_SWITCHBOARD_URL', value: switchboardUrl }],
+            empty(sandWebUrl) ? [] : [{ name: 'AGENTPLANE_SAND_WEB_URL', value: sandWebUrl }],
             runEnv,
             statusEnv
           )

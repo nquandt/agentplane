@@ -6,6 +6,7 @@
   "sandUrl": "https://sand-control.<environment-domain>",
   "sandAudience": "api://00000000-0000-0000-0000-0000000000b1",
   "switchboardUrl": "https://switchboard.<environment-domain>",
+  "sandWebUrl": "https://sand.<environment-domain>",
   "runToolsGateway": "agentplane",
   "runToolsCaller": "service:00000000-0000-0000-0000-0000000000c1",
   "sandSessionLimits": "1",

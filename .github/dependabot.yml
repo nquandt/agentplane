@@ -1,0 +1,26 @@
+# Dependency updates: the Bun packages (the root and web/), the Dockerfile's base images and the GitHub Actions.
+# Dependabot opens a pull request; CI (ci.yml, the checks `test` and `web`) tests it; a person reviews and merges it.
+# Minor and patch updates come in one pull request for each ecosystem and folder; a major update comes alone.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directories: ["/", "/web"]
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]

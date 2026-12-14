@@ -71,6 +71,9 @@ describe("scripts/deploy.ts", () => {
     expect(() => readProfile([])).toThrow("JSON object");
     expect(() => readProfile({ ...PROFILE, tenantId: "contoso" })).toThrow('"tenantId" must be a GUID');
     expect(() => readProfile({ ...PROFILE, sandUrl: "http://sand.example" })).toThrow('"sandUrl" must be https://<host>');
+    expect(() => readProfile({ ...PROFILE, sandWebUrl: "http://sand.example" })).toThrow('"sandWebUrl" must be https://<host>');
+    expect(() => readProfile({ ...PROFILE, sandWebUrl: "https://sand.example/s/" })).toThrow('"sandWebUrl" must be https://<host>');
+    expect(readProfile({ ...PROFILE, sandWebUrl: "https://sand.example" }).sandWebUrl).toBe("https://sand.example");
     expect(() => readProfile({ ...PROFILE, runToolsGateway: "agentplane" })).toThrow("give both or neither");
     expect(() => readProfile({ ...PROFILE, runToolsGateway: "agentplane", runToolsCaller: "sand" })).toThrow('"runToolsCaller" must be service:');
     expect(() => readProfile({ ...PROFILE, sandSessionLimits: "on" })).toThrow('"sandSessionLimits" must be "1"');
@@ -92,7 +95,7 @@ describe("scripts/deploy.ts", () => {
     const read = readProfile(example);
     expect(read.webhooks?.[0]?.secretEnv).toBe("AGENTPLANE_WEBHOOK_SECRET_FOOTING");
     expect(Object.keys(example).sort()).toEqual([
-      "clientId", "location", "resourceGroup", "runSandboxCleanup", "runToolsCaller", "runToolsGateway", "sandAudience", "sandSessionLimits", "sandUrl", "switchboardUrl", "tenantId", "webhooks",
+      "clientId", "location", "resourceGroup", "runSandboxCleanup", "runToolsCaller", "runToolsGateway", "sandAudience", "sandSessionLimits", "sandUrl", "sandWebUrl", "switchboardUrl", "tenantId", "webhooks",
     ]);
   });
 
@@ -141,10 +144,20 @@ describe("scripts/deploy.ts", () => {
     expect(app).not.toHaveProperty("registryName");
     expect(app).not.toHaveProperty("acrPullAssignmentName");
     // The optional settings not in the profile are empty: the template leaves their variables out.
-    for (const name of ["switchboardUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup", "webhooks"]) {
+    for (const name of ["switchboardUrl", "sandWebUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup", "webhooks"]) {
       expect(app[name]).toEqual({ value: "" });
     }
     expect(app.webhookSecrets).toEqual({ value: { list: [] } });
+  });
+
+  test("templateParameters carries the Sand web app's URL", () => {
+    const app = templateParameters({ profile: readProfile({ ...PROFILE, sandWebUrl: "https://sand.example" }), names: NAMES, baseOnly: false, tag: "v1", status: null });
+    expect(app.sandWebUrl).toEqual({ value: "https://sand.example" });
+  });
+
+  test("the template sets AGENTPLANE_SAND_WEB_URL only when sandWebUrl is not empty", async () => {
+    const template = await Bun.file(new URL("../infra/main.bicep", import.meta.url)).text();
+    expect(template).toContain("empty(sandWebUrl) ? [] : [{ name: 'AGENTPLANE_SAND_WEB_URL', value: sandWebUrl }]");
   });
 
   test("templateParameters carries the run cleanup, the webhooks and their secrets", () => {

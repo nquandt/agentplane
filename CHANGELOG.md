@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Deploy: the optional profile field `sandWebUrl` (`https://<host>`, Sand's web app) sets `AGENTPLANE_SAND_WEB_URL`
+  (Bicep parameter `sandWebUrl`). Set: the run view links the Sand session of a run. Not set: no link (as before).
+  Upgrade: to get the link in the POC, the owner adds `"sandWebUrl": "https://<host of Sand's web app>"` to the JSON
+  of the secret `AGENTPLANE_POC_PROFILE` (environment `poc`). No other change is necessary.
+- Dependabot (`.github/dependabot.yml`): Bun packages weekly (the root and `web/`), the Dockerfile's base images and
+  the GitHub Actions monthly. Minor and patch updates come in one pull request for each group.
+
 ## 0.11.0
 
 - Web app: the run test form on an agent's page. A form from each run persona's input schema (or a JSON editor)
