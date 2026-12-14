@@ -3,7 +3,7 @@
  * Deploy Agent Plane, in its own resource group (platform ADR 0008), in the deploy shape of platform
  * ADR 0010: infra/main.bicep declares the Azure resources; this script drives it.
  *
- *   bun scripts/deploy.ts --config <file>    deploy the app; its image must be in the registry. The profile is required
+ *   bun scripts/deploy.ts --config <file>    deploy the app; its image must be in GHCR. The profile is required
  *   ... --tag v0.8.0                          the image tag (the release workflow gives the version tag)
  *   ... --build local                         build a missing image with the local docker buildx and push it (no CI)
  *   ... --base-only                           make or update the base resources only (the owner; the first time)
@@ -16,15 +16,14 @@
  * dashboard (src/status.ts). Without both, nothing changes. A webhook caller's `secretEnv` (profile `webhooks`) names a
  * variable that the deploy reads from its own environment and gives to the app as a container app secret.
  *
- * The deploy builds no image in Azure (no ACR Task: its build time is billed). The release workflow builds and pushes
- * `agentplane:<tag>` with GitHub Actions (job "image"); without CI, `--build local` builds it here (Docker with buildx).
- * A missing image stops the deploy before any change, with these two ways to get it.
+ * The deploy builds no image. The release workflow builds and pushes `ghcr.io/nquandt/agentplane:<tag>` with GitHub
+ * Actions (job "image"), with the workflow's own token; without CI, `--build local` builds it here (Docker with buildx,
+ * after `docker login ghcr.io`). A missing image stops the deploy before any change, with these two ways to get it. The
+ * image is public (the app pulls it with no credential), so the deploy checks it anonymously.
  *
- * Needs: az (signed in), bun, git. The app deploy needs Contributor of the resource group. --base-only also makes the
- * AcrPull role assignment of the identity, so it needs Owner (or User Access Administrator) of the group, or of the
- * subscription the first time.
+ * Needs: az (signed in), bun, git. The app deploy needs Contributor of the resource group.
  *
- * Everything is in the profile's resource group (for example rg-<product>): the registry "agentplane<suffix>", the environment "agentplane-env", the identity
+ * Everything is in the profile's resource group (for example rg-<product>): the environment "agentplane-env", the identity
  * "agentplane-id", the log workspace "agentplane-logs" and the storage account "agentplanest<suffix>". The storage
  * account has the file share "agentplane", mounted at /data: the SQLite file and the agent registry (/data/registry).
  * The nquandt/agents repository publishes the registry to the share and restarts the app (its workflow publish.yml);
@@ -184,25 +183,45 @@ export function parseArgs(argv: string[]): Options {
 
 /**
  * The command of a local build and push (`--build local`): `docker buildx` for linux/amd64, one image manifest (no
- * provenance or SBOM attestation, thus no image index: scripts/registry-cleanup.ts deletes untagged manifests).
+ * provenance or SBOM attestation, so the image is one manifest with one tag).
  */
 export function localBuildCommand(image: string): string[] {
   return ["docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "--tag", image, "--push", "."];
 }
 
+/** The image repository in the GitHub Container Registry. The same as imageRepository in infra/main.bicep. */
+export const IMAGE_REPOSITORY = "ghcr.io/nquandt/agentplane";
+
+/**
+ * True when GHCR has the tag. The image is public, so an anonymous token reads it; a private image answers no token
+ * and counts as missing (the deploy then stops with the message below).
+ */
+export async function imageInRegistry(tag: string): Promise<boolean> {
+  const repository = IMAGE_REPOSITORY.slice("ghcr.io/".length);
+  const token = await fetch(`https://ghcr.io/token?scope=repository:${repository}:pull`).then(
+    (response) => (response.ok ? (response.json() as Promise<{ token?: string }>) : null),
+    () => null,
+  );
+  if (!token?.token) return false;
+  return fetch(`https://ghcr.io/v2/${repository}/manifests/${tag}`, {
+    method: "HEAD",
+    headers: { Authorization: `Bearer ${token.token}`, Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json" },
+  }).then((response) => response.status === 200, () => false);
+}
+
 /** The text of a missing image: how to get it. */
 export function missingImageMessage(image: string): string {
   return (
-    `the image ${image} is not in the registry. The deploy does not build images. Get it one of two ways:\n` +
+    `the image ${image} is not in the GitHub Container Registry (or it is private). The deploy does not build images. Get it one of two ways:\n` +
     `  - GitHub Actions: the workflow release.yml (a tag push, or a manual run for the tag) builds and pushes it (job "image");\n` +
-    `  - this computer, with Docker and buildx: run the deploy again with --build local.`
+    `  - this computer, with Docker and buildx: run docker login ghcr.io, then the deploy again with --build local.`
   );
 }
 
-/** The names with a suffix: the first 8 hex of sha256("<subscription>/<group>") (as the old deploy-poc.sh). */
+/** The storage account name with a suffix: the first 8 hex of sha256("<subscription>/<group>") (as the old deploy-poc.sh). */
 export function resourceNames(subscription: string, resourceGroup: string) {
   const suffix = createHash("sha256").update(`${subscription}/${resourceGroup}`).digest("hex").slice(0, 8);
-  return { registry: `agentplane${suffix}`, storage: `agentplanest${suffix}` };
+  return { storage: `agentplanest${suffix}` };
 }
 
 /**
@@ -221,21 +240,18 @@ export function statusSettings(key: string | undefined, ids: string | undefined)
 /** The parameters of infra/main.bicep, as an ARM parameters file. */
 export function templateParameters(input: {
   profile: Profile;
-  names: { registry: string; storage: string };
+  names: { storage: string };
   baseOnly: boolean;
   tag: string;
-  acrPullAssignmentName: string;
   status: { key: string; ids: string } | null;
   webhooks?: { json: string; secrets: WebhookSecret[] };
 }): Record<string, { value: string | boolean | { list: WebhookSecret[] } }> {
   const { profile, names } = input;
   const parameters: Record<string, string | boolean | { list: WebhookSecret[] }> = {
     location: profile.location,
-    registryName: names.registry,
     storageName: names.storage,
     deployBase: input.baseOnly,
     deployApp: !input.baseOnly,
-    acrPullAssignmentName: input.acrPullAssignmentName,
     imageTag: input.tag,
     tenantId: profile.tenantId,
     clientId: profile.clientId,
@@ -282,27 +298,18 @@ async function main(argv: string[]): Promise<number> {
   if ("warning" in status && status.warning) console.error(`deploy: ${status.warning}`);
   const statusOn = "key" in status ? status : null;
 
-  console.log(`deploy: ${options.baseOnly ? "base resources" : `app ${tag}`} in ${profile.resourceGroup} (registry ${names.registry}, storage ${names.storage})`);
+  console.log(`deploy: ${options.baseOnly ? "base resources" : `app ${tag}`} in ${profile.resourceGroup} (storage ${names.storage})`);
   if (statusOn) console.log(`deploy: platform status on (dashboard IDs: ${statusOn.ids})`);
   if (webhooks?.json) console.log(`deploy: run webhooks for ${profile.webhooks!.length} caller(s), ${webhooks.secrets.length} secret(s) by name: ${webhooks.secrets.map((s) => s.env).join(", ") || "none"}`);
 
-  // The live AcrPull assignment has a random name (the old deploy-poc.sh made it); a new name for the same role is refused.
-  let acrPullAssignmentName = "";
   if (options.baseOnly) {
     if (!options.dryRun) await az(["group", "create", "-n", profile.resourceGroup, "-l", profile.location, "--tags", "product=agentplane", "-o", "none"]);
-    const registryId = await az(["acr", "show", "-n", names.registry, "--query", "id", "-o", "tsv"], { allowFailure: true });
-    const principal = await az(["identity", "show", ...rg, "-n", "agentplane-id", "--query", "principalId", "-o", "tsv"], { allowFailure: true });
-    if (registryId && principal) {
-      acrPullAssignmentName = await az(["role", "assignment", "list", "--assignee", principal, "--scope", registryId, "--role", "AcrPull", "--query", "[0].name", "-o", "tsv"]);
-    }
   } else if (!options.dryRun) {
-    const image = `${names.registry}.azurecr.io/agentplane:${tag}`;
-    const tags = await az(["acr", "repository", "show-tags", "-n", names.registry, "--repository", "agentplane", "-o", "tsv"], { allowFailure: true });
-    if (tags.split(/\s+/).includes(tag)) {
-      console.log(`deploy: the image ${image} is in the registry`);
+    const image = `${IMAGE_REPOSITORY}:${tag}`;
+    if (await imageInRegistry(tag)) {
+      console.log(`deploy: the image ${image} is in GHCR`);
     } else if (options.build === "local") {
-      console.log(`deploy: --build local: build ${image} with docker buildx and push it`);
-      await az(["acr", "login", "-n", names.registry]);
+      console.log(`deploy: --build local: build ${image} with docker buildx and push it (docker login ghcr.io first)`);
       const child = Bun.spawn(localBuildCommand(image), { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
       if ((await child.exited) !== 0) throw new Error(`the local build of ${image} failed (docker buildx)`);
     } else {
@@ -313,7 +320,7 @@ async function main(argv: string[]): Promise<number> {
   // A relative path: az on Windows does not read a POSIX path. The file has the status key and the webhook secrets:
   // remove it in every case.
   const parametersFile = `.deploy-parameters-${crypto.randomUUID()}.json`;
-  const parameters = templateParameters({ profile, names, baseOnly: options.baseOnly, tag, acrPullAssignmentName, status: statusOn, webhooks });
+  const parameters = templateParameters({ profile, names, baseOnly: options.baseOnly, tag, status: statusOn, webhooks });
   await Bun.write(parametersFile, JSON.stringify({ $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#", contentVersion: "1.0.0.0", parameters }));
   try {
     const deployment = [...rg, "--name", options.baseOnly ? "agentplane-base" : "agentplane-app", "--template-file", "infra/main.bicep", "--parameters", `@${parametersFile}`];
@@ -335,7 +342,7 @@ async function main(argv: string[]): Promise<number> {
       }
       await Bun.sleep(5000);
     }
-    console.error("deploy: /healthz did not answer (is the registry published? see nquandt/agents publish.yml)");
+    console.error("deploy: /healthz did not answer (is the agent registry published? see nquandt/agents publish.yml)");
     return 1;
   } finally {
     await Bun.file(parametersFile).delete();

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.10.1
+
+- Change (platform ADR 0016): the image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane:<tag>`, pushed
+  by the release workflow with its own token (`packages: write`); no Azure Container Registry is used. The Bicep
+  template declares no registry and no AcrPull role; the app pulls the public image with no credential. The deploy
+  checks the tag in GHCR with an anonymous read. The release no longer deletes old images
+  (`scripts/registry-cleanup.ts` is removed). The base deploy no longer makes the AcrPull role assignment (`--base-only`
+  needs Contributor of the group, as the app deploy does).
+- Upgrade: the registry of the old deploy (`agentplane<suffix>`) is no longer used. The package must be public after its
+  first push. The app is redeployed from GHCR; a `--build local` deploy needs `docker login ghcr.io` first.
+
 ## 0.10.0
 
 - Feature (R-7, platform ADR 0015 gaps 3 and 4): a run for a person. `POST /v1/runs` takes
