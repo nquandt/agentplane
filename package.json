@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@azure/identity": "^4.14.1",
-    "jose": "^6.2.18",
+    "jose": "^6.3.1",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {

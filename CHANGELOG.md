@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
+  lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to
+  nquandt/footing `63df286`: its `identity` takes `on-behalf-of` with `subject`, and `FEATURES` has
+  `identity.on-behalf-of` (what Agent Plane 0.10.0 does). The conformance suite passes.
 - Docs: the README status names 0.10.x. `docs/api.md` lists `GET /healthz`, `GET /v1/conversations` and
   `GET /v1/agents/{id}/access`. `docs/runs.md` names Sand 0.33.0 for a run for a person (R-7) and Sand 0.23.0 for S5.
 - Fix (Sand E6): each Sand session of a chat, a thread or a run sets `questions: { route: "off" }`. Before, Sand's
