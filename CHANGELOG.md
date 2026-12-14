@@ -10,6 +10,10 @@
   ones: the cursor went to the session's last seq. `HttpSandClient` now reads every page (2000 items, Sand's most),
   and keeps the cursor where the read is complete. This also fixes the last message of a long run in `message` mode.
 - Docs: the README "Compatibility" table names Sand 0.33.0 for a run for a person (R-7 shipped in 0.33.0).
+- Fix (tests): no test waits on a timer for a turn of the fake Sand. The chat, conversation and thread tests use the
+  fake Sand's manual mode and end each turn with `finishTurns`; times in the store come from its clock
+  (`ConversationStore.timestamp`, now also used for the times of the agent's activity); the wake tests wait on
+  `Waker.settled()`. These tests could fail on a slow or busy runner.
 
 ## 0.10.1
 

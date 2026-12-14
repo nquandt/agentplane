@@ -702,7 +702,7 @@ export function createApi(options: ApiOptions): Api {
         list.sort((a, b) => a.seq - b.seq);
       }
       // The agent's work: tool calls and notices. Their times are this read's time when they are new.
-      const at = new Date().toISOString();
+      const at = store.timestamp();
       const activity = toActivity(page, {
         times: (ids) => store.firstSeen(conversation.id, ids, at),
         ends: (ids) => store.endedAt(conversation.id, ids, at),
