@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.1
+
 - Deploy: the optional profile field `sandWebUrl` (`https://<host>`, Sand's web app) sets `AGENTPLANE_SAND_WEB_URL`
   (Bicep parameter `sandWebUrl`). Set: the run view links the Sand session of a run. Not set: no link (as before).
   Upgrade: to get the link in the POC, the owner adds `"sandWebUrl": "https://<host of Sand's web app>"` to the JSON
