@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix (`agentplane agent new`): the printed Switchboard release command has `--ref v<version>`
+  (`gh workflow run release.yml --repo <repo> --ref v<version> -f tag=v<version>`). Without it the run used the default
+  branch, and the environment `poc` accepts only tag refs. The deploy's missing-image message names the command too.
+- Change (`agentplane check`): one identity belongs to one agent. A Sand identity (`sandIdentity`, default
+  `<agent>-<environment>`) or an Entra agent ID of two agents is an error (as `agentplane agent new` refuses it). One agent
+  can use one identity in two environments. The test helper `agentYaml` gives each test agent its own Entra agent ID.
 - Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
 - Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
   lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to

@@ -334,9 +334,10 @@ export function remainingSteps(input: NewAgentInput, files: string[]): string {
   step("3. Switchboard", "the Switchboard admin (role Switchboard.Admin)", "Manual.");
   out.push(
     `3a. Optional for calls through Sand, required for direct calls: add { "name": "${input.sandIdentity}", "clientId": "${client}" } to the`,
-    "    identities of the SWITCHBOARD_IDENTITIES secret (Sand's format), then deploy the current tag again:",
+    "    identities of the SWITCHBOARD_IDENTITIES secret (Sand's format), then deploy the current tag again. <version> is",
+    "    Switchboard's version (its GET /v1/version). The environment poc accepts only a tag ref, thus --ref is necessary:",
     `  gh secret set SWITCHBOARD_IDENTITIES --env poc --repo ${POC.switchboardRepo} < <Switchboard identities file>`,
-    `  gh workflow run release.yml --repo ${POC.switchboardRepo} -f tag=v<Switchboard version, GET /v1/version>`,
+    `  gh workflow run release.yml --repo ${POC.switchboardRepo} --ref v<version> -f tag=v<version>`,
     `3b. Rules (admin area, Rules). A caller gets the union of its rules: the rules for "agent:*" already apply to ${owner}.`,
     "    A rule for this agent only adds; to give it less than other agents, the agent:* rules must change first.",
   );

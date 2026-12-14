@@ -9,7 +9,7 @@ Agent Plane.
 | --- | --- |
 | `src/registry/schema.ts` | The schema of one file (zod). |
 | `src/registry/load.ts` | Reads a registry folder. A registry with an error is refused as a whole. |
-| `src/registry/check.ts` | The checks across files: pools, A2A edges, elevations, persona files. |
+| `src/registry/check.ts` | The checks across files: pools, A2A edges, elevations, persona files, one identity for one agent. |
 | `src/registry/instructions.ts` | What a Sand session of an agent gets: the instructions (header and persona file, at most 32 KiB) and the gateway tools of the grants. |
 | `src/auth.ts` | Turns a request into a `Caller` (Entra or dev). |
 | `src/access.ts` | The decisions, each with a reason code. |
