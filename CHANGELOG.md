@@ -4,6 +4,18 @@
 
 - Docs: the README status names 0.10.x. `docs/api.md` lists `GET /healthz`, `GET /v1/conversations` and
   `GET /v1/agents/{id}/access`. `docs/runs.md` names Sand 0.33.0 for a run for a person (R-7) and Sand 0.23.0 for S5.
+- Fix (Sand E6): each Sand session of a chat, a thread or a run sets `questions: { route: "off" }`. Before, Sand's
+  default for a host is `parent`: an omp `ask` waited for Agent Plane, which has no answer path, so the turn hung (a
+  chat until Stop, a run until the inactivity resume). Now the agent has no `ask` tool; it decides and says its choice.
+  Sand 0.33.0 or later applies the field; an older Sand ignores it.
+- Fix (transcript): a read of Sand's items took one page of 500. A session with more changed items lost the newest
+  ones: the cursor went to the session's last seq. `HttpSandClient` now reads every page (2000 items, Sand's most),
+  and keeps the cursor where the read is complete. This also fixes the last message of a long run in `message` mode.
+- Docs: the README "Compatibility" table names Sand 0.33.0 for a run for a person (R-7 shipped in 0.33.0).
+- Fix (tests): no test waits on a timer for a turn of the fake Sand. The chat, conversation and thread tests use the
+  fake Sand's manual mode and end each turn with `finishTurns`; times in the store come from its clock
+  (`ConversationStore.timestamp`, now also used for the times of the agent's activity); the wake tests wait on
+  `Waker.settled()`. These tests could fail on a slow or busy runner.
 
 ## 0.10.1
 

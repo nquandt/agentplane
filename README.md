@@ -128,7 +128,8 @@ on port 8080.
 
 | Agent Plane | Sand | Sand agent host API |
 |---|---|---|
-| Unreleased | 0.23.0 or later for an agent's run; a run for a person (R-7) needs the first Sand release with R-7 (after 0.32.0) and Agent Plane's `SAND_SERVICES` entry with the modes `["agent-host", "app"]` | 1 |
+| Unreleased | As 0.10.x. Each session sets `questions: { route: "off" }` (Sand E6): Sand 0.33.0 or later applies it; an older Sand ignores the field | 1 |
+| 0.10.x | 0.23.0 or later for an agent's run; a run for a person (R-7) needs Sand 0.33.0 or later and Agent Plane's `SAND_SERVICES` entry with the modes `["agent-host", "app"]` | 1 |
 | 0.9.x | 0.23.0 or later (as 0.8.x; a run's end deletes its sandbox with `DELETE /v1/sandboxes/<id>`) | 1 |
 | 0.8.x | 0.23.0 or later (runs: `policy` R-15, `limits` S5, the host relay R-12) | 1 |
 | 0.3.x | 0.19.1 or later | 1 |

@@ -5,7 +5,7 @@ import { loadRegistry } from "../src/registry/load.ts";
 import { threadInstructions } from "../src/registry/instructions.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
-import { agentYaml, ENGINEERS, EXAMPLE, PERSON, POOLS, registryDir, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
+import { agentYaml, ENGINEERS, EXAMPLE, finishTurns, PERSON, POOLS, registryDir, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
 const OTHER = "22222222-2222-2222-2222-222222222222";
@@ -16,7 +16,7 @@ let api: (request: Request) => Promise<Response>;
 
 beforeEach(() => {
   store = new ConversationStore();
-  sand = new FakeSand({ identities: ["lab-dev", "platform-dev", "payments-dev"], delayMs: 0 });
+  sand = new FakeSand({ identities: ["lab-dev", "platform-dev", "payments-dev"], manual: true });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand, environment: "dev" } });
 });
 
@@ -164,7 +164,7 @@ describe("conversations", () => {
 
   test("events come from Sand's log, after a cursor", async () => {
     const id = (await start()).body.conversation.id;
-    await Bun.sleep(5);
+    await finishTurns(sand);
     const all = await call("GET", `/v1/conversations/${id}/events`, team);
     expect(all.status).toBe(200);
     expect(all.body.events.map((event: any) => event.type)).toEqual([
