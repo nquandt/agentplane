@@ -29,7 +29,7 @@ function setup(options: { turn?: () => boolean } = {}) {
   const advance = (seconds: number) => {
     now += seconds * 1000;
   };
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const settle = () => waker.settled();
   return { waker, calls, lines, advance, settle };
 }
 
