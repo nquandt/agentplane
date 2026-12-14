@@ -277,7 +277,12 @@ a person: the caller who made it and the person only. Others get 404.
   `default: true`. An agent with run personas has `features`, `limits` and `defaultModel`. A service sees only the
   agents with run personas whose invoke list names it.
 - `GET /v1/agents/{id}/personas/{persona}`: a run persona with `inputSchema` and `outputSchema`.
-- `GET /v1/openapi.json` (no sign-in): the OpenAPI document of these paths.
+- `GET /v1/openapi.json`: the OpenAPI 3.1 document of these paths (contract item A5). With no token, the document has
+  the paths and the shared shapes only. With a token, it also has each run persona that the caller may invoke (the
+  same check as `GET /v1/agents`), from the registry at the time of the request: the components
+  `<agent>.<persona>.Input` and `<agent>.<persona>.Output` (the persona's schemas, unchanged) and
+  `<agent>.<persona>.RunRequest` (the body of `POST /v1/runs` for this persona), and one path item
+  `/v1/agents/<agent>/personas/<persona>` with the persona's description. A token that is not valid gets `401`.
 
 ## Webhooks
 

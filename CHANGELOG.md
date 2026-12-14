@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Feature (run contract A5): `GET /v1/openapi.json` with a token also has each run persona that the caller may invoke,
+  from the registry at the time of the request: the components `<agent>.<persona>.Input`, `.Output` and `.RunRequest`,
+  and one path item `/v1/agents/<agent>/personas/<persona>` with the persona's description. With no token, the
+  document is as before. A token that is not valid gets `401`. A test checks the document (every `$ref` resolves,
+  valid component names, path parameters) and that it matches the registry.
 - Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
 - Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
   lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to

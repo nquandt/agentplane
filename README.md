@@ -31,7 +31,8 @@ and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent
   the conversation's persona; no persona chosen: the agent's first persona) and the gateway tools of its grants
   (`<upstream>__*` for each grant, on the gateway `AGENTPLANE_SAND_GATEWAY`).
 - Typed runs ([docs/runs.md](docs/runs.md), platform ADR 0013): run personas with input and output schemas,
-  `POST /v1/runs`, `GET /v1/runs/{id}` with a long poll, cancel, problem+json errors, and `GET /v1/openapi.json`.
+  `POST /v1/runs`, `GET /v1/runs/{id}` with a long poll, cancel, problem+json errors, and `GET /v1/openapi.json`
+  (with a token, it has the schemas of each run persona that the caller may invoke).
   Services call with the app role `AgentPlane.Invoke`. A run can be a person's work (R-7, `identity.mode:
   on-behalf-of`): the person's logins in Sand, the run's repository list, private to the caller and the person.
 - Entra sign-in (scope `AgentPlane.Use`; app role `AgentPlane.Invoke` for a service) and a dev sign-in from headers, with a list of dev people for the web app.
