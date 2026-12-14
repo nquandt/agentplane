@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix (tests): no test waits on a timer for a turn of the fake Sand. The chat, conversation and thread tests use the
+  fake Sand's manual mode and end each turn with `finishTurns`; times in the store come from its clock
+  (`ConversationStore.timestamp`, now also used for the times of the agent's activity); the wake tests wait on
+  `Waker.settled()`. These tests could fail on a slow or busy runner.
+
 ## 0.10.1
 
 - Change (platform ADR 0016): the image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane:<tag>`, pushed

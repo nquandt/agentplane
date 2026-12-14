@@ -44,3 +44,19 @@ environments:
   dev: { entraAgentId: "00000000-0000-0000-0000-00000000c001", pools: [shared] }
 ${extra}`;
 }
+
+/** The part of the fake Sand that `finishTurns` uses. */
+interface Turns {
+  readonly sessions: ReadonlyMap<string, { prompts: readonly { status: string; final?: string | null }[] }>;
+  finish(sessionId: string): Promise<void>;
+}
+
+/**
+ * End every turn that runs in a fake Sand in manual mode, also the queued turns that each end starts. A test waits on
+ * this, not on a timer.
+ */
+export async function finishTurns(sand: Turns): Promise<void> {
+  for (const [id, session] of sand.sessions) {
+    while (session.prompts.some((prompt) => prompt.status === "processing" && !prompt.final)) await sand.finish(id);
+  }
+}
