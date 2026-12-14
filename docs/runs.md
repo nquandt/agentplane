@@ -55,7 +55,7 @@ Each path is relative to `agents/<id>/` and must stay inside it. `agentplane che
 - `shell: false` or `web: false` gives a warning: Sand has no tool profile yet (S4), so they are instructions only;
 - the session instructions (header, tools, preamble, skills, the output rule) are at most 32 KiB.
 
-`tools.mcp` is enforced: the session gets the gateway tools `<upstream>__*` of those upstreams only. Default: none.
+`tools.mcp` is enforced by Sand, not just described in the session instructions: Agent Plane sets `enforce: true` on the gateway entry and passes only the selected `<upstream>__*` patterns. Sand applies that allowlist to all gateway calls, including the `call_tool` meta-tool; calls outside it are refused. For a persona with MCP upstreams, Agent Plane checks that Sand's `GET /v1/version` lists `mcp-tool-enforcement` before accepting the run; if absent, it returns `unsupported_feature`. Runs without `tools.mcp` need no such feature. Default: none.
 
 `repositories` (optional) is the repository list of a run for a person (R-7, below):
 
@@ -209,7 +209,7 @@ Errors of the run paths are RFC 9457 `application/problem+json`: `{ type, title,
 | `invalid_request` | 400 | No `Idempotency-Key`, a body that is not valid, `prompt` (send `input`), an unknown persona, `wait` > 25, a `callback.url` whose host is not registered for the caller. |
 | `invalid_input` | 400 | The input does not match the persona's input schema. `errors` lists each problem. |
 | `unknown_agent` | 400 | No such agent, the agent has no run personas, or no environment of this deployment. |
-| `unsupported_feature` | 400 | `skills`, `output`, `workspace`, `connections`, `mcpServers`, an `identity.mode` other than `service` or `on-behalf-of`. |
+| `unsupported_feature` | 400 | `skills`, `output`, `workspace`, `connections`, `mcpServers`, an `identity.mode` other than `service` or `on-behalf-of`, or Sand lacks `mcp-tool-enforcement` for a persona with `tools.mcp`. |
 | `model_not_allowed` | 400 | `model` is not the persona's `model` or in its `models`. |
 | `unauthorized` | 401 | No sign-in. |
 | `forbidden` | 403 | The caller is not in the agent's invoke list; a person names another person in `identity.subject`. |

@@ -65,7 +65,12 @@ export interface SandMcpServer {
   path?: string;
   /** Tool patterns, for example `github__*`. */
   tools?: string[];
+  /** Sand checks calls against this entry's `tools`, including calls through the gateway meta-tool. */
+  enforce?: boolean;
 }
+
+/** Sand's feature required to enforce the gateway tool patterns on a session. */
+export const MCP_TOOL_ENFORCEMENT_FEATURE = "mcp-tool-enforcement";
 
 export interface SandSessionRef {
   sandboxId: string;
@@ -214,6 +219,8 @@ export interface AnswerRequestInput extends SandOwner {
 }
 
 export interface SandClient {
+  /** Features advertised by Sand's public `GET /v1/version`. */
+  supportsFeature(feature: string): Promise<boolean>;
   createSession(input: CreateSessionInput): Promise<SandSessionRef>;
   /** Queue a prompt. A retry with the same `clientRequestId` gets the first result. */
   sendPrompt(input: SendPromptInput): Promise<{ promptId: string }>;
@@ -313,6 +320,8 @@ interface FakeSession {
 export interface FakeSandOptions {
   /** The identities that this host may own (`agentHost.identities`). Empty: all. */
   identities?: readonly string[];
+  /** Sand features available to this fake. Defaults to the current feature set used by Agent Plane. */
+  features?: readonly string[];
   /** The time of the fake turn, in ms. Default 1500. */
   delayMs?: number;
   /** No timers: a turn ends only when the test calls `finish` (deterministic tests). */
@@ -432,6 +441,7 @@ export class FakeSand implements SandClient {
   private readonly creates = new Map<string, SandSessionRef>();
   private next = 1;
   private readonly identities: readonly string[];
+  private readonly features: readonly string[];
   private readonly delayMs: number;
   private readonly manual: boolean;
   private readonly answer: NonNullable<FakeSandOptions["answer"]>;
@@ -440,11 +450,16 @@ export class FakeSand implements SandClient {
   constructor(options: FakeSandOptions | readonly string[] = {}) {
     const settings: FakeSandOptions = Array.isArray(options) ? { identities: options as readonly string[] } : (options as FakeSandOptions);
     this.identities = settings.identities ?? [];
+    this.features = settings.features ?? [MCP_TOOL_ENFORCEMENT_FEATURE];
     this.delayMs = settings.delayMs ?? 1500;
     this.manual = settings.manual ?? false;
     this.answer = settings.answer ?? fakeAnswer;
     this.hold = settings.hold;
   }
+  async supportsFeature(feature: string): Promise<boolean> {
+    return this.features.includes(feature);
+  }
+
 
   /** The fake answer of a chat (for a wrapper of `answer`). */
   defaultAnswer(prompt: FakePromptView): string {
@@ -979,6 +994,33 @@ export class HttpSandClient implements SandClient {
 
   private sessionPath(sessionId: string, rest = "") {
     return `/v1/sessions/${encodeURIComponent(sessionId)}${rest}`;
+  }
+
+  async supportsFeature(feature: string): Promise<boolean> {
+    let response: Response;
+    let text: string;
+    try {
+      response = await this.fetcher(`${this.baseUrl}/v1/version`, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      });
+      text = await response.text();
+    } catch (cause) {
+      throw new SandError(503, `cannot reach Sand: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      const error = (data as { error?: { message?: string; code?: string } } | null)?.error;
+      throw new SandError(response.status, error?.message ?? (text.slice(0, 300) || response.statusText), error?.code ?? null);
+    }
+    const features = (data as { features?: unknown } | null)?.features;
+    return Array.isArray(features) && features.includes(feature);
   }
 
   async createSession(input: CreateSessionInput): Promise<SandSessionRef> {

@@ -116,11 +116,12 @@ export function resumePrompt(input: unknown, state: OutputState, reason: string,
 }
 
 /**
- * The MCP servers of a run session: the gateway tools of the persona's upstreams only. With `pullRequest: none`, no
- * upstream that has pull-request tools (`PULL_REQUEST_UPSTREAMS`; `agentplane check` refuses such a persona too).
+ * The MCP servers of a run session. Sand enforces each gateway entry's tool patterns, including through `call_tool`.
+ * With `pullRequest: none`, no upstream that has pull-request tools (`PULL_REQUEST_UPSTREAMS`; `agentplane check`
+ * refuses such a persona too).
  */
-export function runMcpServers(persona: RunPersona, gateway: string, pullRequest: Capabilities["pullRequest"] = persona.capabilities.pullRequest): Record<string, { gateway: string; tools: string[] }> | undefined {
+export function runMcpServers(persona: RunPersona, gateway: string, pullRequest: Capabilities["pullRequest"] = persona.capabilities.pullRequest): Record<string, { gateway: string; tools: string[]; enforce?: true }> | undefined {
   const upstreams = persona.tools.mcp.filter((upstream) => pullRequest !== "none" || !PULL_REQUEST_UPSTREAMS.includes(upstream));
   if (upstreams.length === 0) return undefined;
-  return { [gateway]: { gateway, tools: upstreams.map(toolPattern) } };
+  return { [gateway]: { gateway, tools: upstreams.map(toolPattern), enforce: true } };
 }
