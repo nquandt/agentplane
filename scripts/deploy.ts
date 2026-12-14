@@ -36,7 +36,7 @@ import { parseWebhookCallers } from "../src/runs/webhooks.ts";
 /** The fields of a profile that every deploy needs. */
 export const REQUIRED_FIELDS = ["resourceGroup", "location", "tenantId", "clientId", "sandUrl", "sandAudience"] as const;
 /** The optional string fields. Not set: the setting is off (or the app's default). */
-export const OPTIONAL_FIELDS = ["switchboardUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup"] as const;
+export const OPTIONAL_FIELDS = ["switchboardUrl", "sandWebUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup"] as const;
 
 /** One caller of run webhooks (docs/runs.md, "Webhooks"): no secret, only the name of the variable that holds it. */
 export interface WebhookCallerSetting {
@@ -86,6 +86,7 @@ export function readProfile(profile: unknown): Profile {
   if (!UUID.test(read.clientId)) throw new Error('the profile field "clientId" must be a GUID (the app ID of Agent Plane\'s API)');
   if (!/^https:\/\/[^\s/]+\/?$/.test(read.sandUrl)) throw new Error('the profile field "sandUrl" must be https://<host> (Sand\'s API)');
   if (read.switchboardUrl !== undefined && !/^https:\/\/[^\s/]+\/?$/.test(read.switchboardUrl)) throw new Error('the profile field "switchboardUrl" must be https://<host>');
+  if (read.sandWebUrl !== undefined && !/^https:\/\/[^\s/]+\/?$/.test(read.sandWebUrl)) throw new Error('the profile field "sandWebUrl" must be https://<host> (Sand\'s web app)');
   if (!/^(api|https):\/\/\S+$/.test(read.sandAudience)) throw new Error('the profile field "sandAudience" must be api://<app ID> (or https://...) of Sand\'s API');
   if ((read.runToolsGateway === undefined) !== (read.runToolsCaller === undefined)) {
     throw new Error('the profile fields "runToolsGateway" and "runToolsCaller" go together: give both or neither');
@@ -258,6 +259,7 @@ export function templateParameters(input: {
     sandUrl: profile.sandUrl,
     sandAudience: profile.sandAudience,
     switchboardUrl: profile.switchboardUrl ?? "",
+    sandWebUrl: profile.sandWebUrl ?? "",
     runToolsGateway: profile.runToolsGateway ?? "",
     runToolsCaller: profile.runToolsCaller ?? "",
     sandSessionLimits: profile.sandSessionLimits ?? "",
