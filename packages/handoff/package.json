@@ -1,0 +1,15 @@
+{
+  "name": "@agentplane/handoff",
+  "version": "0.9.6",
+  "private": true,
+  "type": "module",
+  "source": "nquandt/orchestra@b0ea9bee89dfa7e5fbe648ff439361279310296c:packages/handoff/src",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0"
+  }
+}

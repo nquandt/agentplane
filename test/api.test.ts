@@ -3,6 +3,9 @@ import { createApi } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { ENGINEERS, EXAMPLE, PERSON, LAB_MAINTAINERS, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
+import { UnavailableError } from "@agentplane/handoff";
+import { FakeSand } from "../src/sand.ts";
+import { ConversationStore } from "../src/store.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
 const api = createApi({ registry: () => registry, authenticate: devAuthenticator() });
@@ -102,5 +105,23 @@ describe("api", () => {
     expect(response.status).toBe(405);
     // The sign-in comes first: a caller with no sign-in learns nothing about the paths.
     expect((await api(new Request("http://local/v1/agents", { method: "POST" }))).status).toBe(401);
+  });
+  test("a write refused during handoff returns 503 with Retry-After", async () => {
+    const store = new ConversationStore();
+    store.touchPerson = () => {
+      throw new UnavailableError("writer handoff in progress", 3);
+    };
+    const gated = createApi({
+      registry: () => registry,
+      authenticate: devAuthenticator(),
+      conversations: { store, sand: new FakeSand({ manual: true }), environment: "dev" },
+    });
+    const response = await gated(new Request("http://local/v1/me", {
+      headers: { "x-agentplane-principal": `user:${PERSON}`, "x-agentplane-groups": LAB_TEAM },
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("3");
+    expect(await response.json()).toMatchObject({ error: { code: "unavailable", message: "writer handoff in progress" } });
+    store.close();
   });
 });

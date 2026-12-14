@@ -338,26 +338,25 @@ describe("store", () => {
       INSERT INTO conversation_actors VALUES ('cnv_p', 'user:a', '2026-01-01T00:00:00Z'), ('cnv_p', 'user:b', '2026-01-01T00:01:00Z');
     `);
     old.close();
-    const store = new ConversationStore(path, { journal: "delete" });
+    const store = new ConversationStore(path);
     store.fillTeams((agentId) => (agentId === "lab" ? "lab" : undefined));
     expect(store.get("cnv_p")).toMatchObject({ kind: "chat", team: "lab", members: ["user:a", "user:b"], lastActivityAt: "2026-01-01T00:00:00Z", status: "idle" });
     expect(store.get("cnv_t")).toMatchObject({ kind: "thread", team: "lab", members: [] });
     store.close();
     // A second open changes nothing.
-    const again = new ConversationStore(path, { journal: "delete" });
+    const again = new ConversationStore(path);
     expect(again.get("cnv_p")?.members).toEqual(["user:a", "user:b"]);
     again.close();
   });
 
-  test("the journal mode is wal or delete", () => {
+  test("a file store uses WAL", () => {
     const path = `${require("node:os").tmpdir()}/agentplane-${crypto.randomUUID()}.db`;
-    const store = new ConversationStore(path, { journal: "delete" });
+    const store = new ConversationStore(path);
     store.close();
     const { Database } = require("bun:sqlite");
     const db = new Database(path);
-    expect(db.query("PRAGMA journal_mode").get().journal_mode).toBe("delete");
+    expect(db.query("PRAGMA journal_mode").get().journal_mode).toBe("wal");
     db.close();
-    expect(() => new ConversationStore(":memory:", { journal: "memory" as any })).toThrow();
   });
 });
 

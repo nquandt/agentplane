@@ -3,7 +3,6 @@
  * its Sand session. The transcript stays in Sand.
  */
 import { Database } from "bun:sqlite";
-import type { JournalMode } from "../store.ts";
 
 export const RUN_STATUSES = ["queued", "running", "resuming", "succeeded", "failed", "cancelled", "timed_out"] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
@@ -194,38 +193,55 @@ const deliveryFromRow = (row: Record<string, unknown>): WebhookDelivery => ({
   createdAt: String(row.created_at),
 });
 
+export interface RunStoreOptions {
+  /** false for a database whose schema is initialized by the handoff writer. */
+  initialize?: boolean;
+}
+
 export class RunStore {
   private readonly db: Database;
+  private readonly ownsDb: boolean;
 
-  constructor(path: string, options: { journal?: JournalMode } = {}) {
-    this.db = new Database(path, { create: true });
-    if (path !== ":memory:") this.db.exec(`PRAGMA journal_mode = ${options.journal === "delete" ? "DELETE" : "WAL"}`);
-    this.db.exec("PRAGMA busy_timeout = 5000");
-    this.db.exec(`CREATE TABLE IF NOT EXISTS runs (
-      id TEXT PRIMARY KEY,
-      agent TEXT NOT NULL, persona TEXT NOT NULL, caller TEXT NOT NULL, caller_name TEXT,
-      requested_by TEXT, correlation_id TEXT, metadata TEXT, input TEXT, model TEXT,
-      timeout_seconds INTEGER NOT NULL, max_turns INTEGER,
-      idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL,
-      status TEXT NOT NULL, error TEXT, output TEXT, text TEXT, follow_ups INTEGER NOT NULL DEFAULT 0,
-      identity TEXT NOT NULL, session_id TEXT, sandbox_id TEXT, prompt_id TEXT,
-      cancel_requested INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL, deadline_at TEXT NOT NULL,
-      UNIQUE (caller, idempotency_key)
-    )`);
-    // Columns added after the first cut (a store from then gets them here).
-    const have = new Set((this.db.query("PRAGMA table_info(runs)").all() as { name: string }[]).map((column) => column.name));
-    for (const [column, type] of ADDED_COLUMNS) {
-      if (!have.has(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} ${type}`);
+  constructor(path: string | Database, options: RunStoreOptions = {}) {
+    this.ownsDb = typeof path === "string";
+    if (typeof path === "string") {
+      this.db = new Database(path, { create: true, strict: true });
+      if (path !== ":memory:") this.db.exec("PRAGMA journal_mode = WAL");
+      this.db.exec("PRAGMA busy_timeout = 5000");
+    } else {
+      this.db = path;
     }
-    this.db.exec("CREATE INDEX IF NOT EXISTS runs_session ON runs (session_id)");
-    this.db.exec(`CREATE TABLE IF NOT EXISTS run_webhooks (
-      id TEXT PRIMARY KEY, run_id TEXT NOT NULL, caller TEXT NOT NULL, url TEXT NOT NULL, body TEXT NOT NULL,
-      attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT NOT NULL, delivered_at TEXT, failed_at TEXT, last_error TEXT,
-      created_at TEXT NOT NULL
-    )`);
-    this.db.exec("CREATE INDEX IF NOT EXISTS run_webhooks_due ON run_webhooks (next_at) WHERE delivered_at IS NULL AND failed_at IS NULL");
+    if (options.initialize !== false) {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY,
+        agent TEXT NOT NULL, persona TEXT NOT NULL, caller TEXT NOT NULL, caller_name TEXT,
+        requested_by TEXT, correlation_id TEXT, metadata TEXT, input TEXT, model TEXT,
+        timeout_seconds INTEGER NOT NULL, max_turns INTEGER,
+        idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+        status TEXT NOT NULL, error TEXT, output TEXT, text TEXT, follow_ups INTEGER NOT NULL DEFAULT 0,
+        identity TEXT NOT NULL, session_id TEXT, sandbox_id TEXT, prompt_id TEXT,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL, deadline_at TEXT NOT NULL,
+        UNIQUE (caller, idempotency_key)
+      )`);
+      const have = new Set((this.db.query("PRAGMA table_info(runs)").all() as { name: string }[]).map((column) => column.name));
+      for (const [column, type] of ADDED_COLUMNS) {
+        if (!have.has(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} ${type}`);
+      }
+      this.db.exec("CREATE INDEX IF NOT EXISTS runs_session ON runs (session_id)");
+      this.db.exec(`CREATE TABLE IF NOT EXISTS run_webhooks (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL, caller TEXT NOT NULL, url TEXT NOT NULL, body TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT NOT NULL, delivered_at TEXT, failed_at TEXT, last_error TEXT,
+        created_at TEXT NOT NULL
+      )`);
+      this.db.exec("CREATE INDEX IF NOT EXISTS run_webhooks_due ON run_webhooks (next_at) WHERE delivered_at IS NULL AND failed_at IS NULL");
+    }
   }
+
+  close() {
+    if (this.ownsDb) this.db.close();
+  }
+
 
   addWebhook(delivery: WebhookDelivery) {
     this.db

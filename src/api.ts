@@ -46,6 +46,7 @@ import type { AgentDefinition, Principals } from "./registry/schema.ts";
 import { SandError, userItemId, type SandClient, type SandFormField, type SandQuestion, type SandRequest, type SandTranscript } from "./sand.ts";
 import type { Conversation, ConversationKind, ConversationStore, ThreadMessage } from "./store.ts";
 import { securityHeaders } from "./web.ts";
+import { UnavailableError } from "@agentplane/handoff";
 
 export interface DevPerson {
   principal: string;
@@ -369,10 +370,6 @@ export function createApi(options: ApiOptions): Api {
     if (!options.conversations) throw new HttpError(503, "unavailable", "conversations are not configured on this deployment");
     return options.conversations;
   };
-  if (options.conversations) {
-    const registry = options.registry();
-    options.conversations.store.fillTeams((agentId) => registry.agents.get(agentId)?.team);
-  }
 
   // The long polls of this process wait here for a message that this process sends.
   const waiters = new Map<string, Set<() => void>>();
@@ -1134,6 +1131,11 @@ export function createApi(options: ApiOptions): Api {
       return await route(request);
     } catch (cause) {
       if (cause instanceof HttpError) return error(cause.status, cause.code, cause.message);
+      if (cause instanceof UnavailableError) {
+        const response = error(503, "unavailable", cause.message);
+        response.headers.set("Retry-After", String(cause.retryAfterSeconds));
+        return response;
+      }
       // A Sand refusal is a fault of this deployment (its settings or its records), not of the caller.
       if (cause instanceof SandError) return error(502, "sand", `Sand refused the call (${cause.status}): ${cause.message}`);
       throw cause;

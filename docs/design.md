@@ -62,8 +62,8 @@ This is safe because Agent Plane does no work between requests:
   request. The stored status of a `working` conversation is refreshed from Sand when the list is read.
 - **The long poll is a request.** While a person has a conversation open, the poll (at most 25 s) keeps a replica up.
   A hidden tab stops polling, so the app can sleep; when the tab is shown again, it polls at once.
-- **The store is on the file share** (SQLite, `delete` journal): a stopped replica leaves a journal that the next
-  open rolls back. One replica at most: SQLite has one writer.
+- **The store is local WAL** at `/var/lib/agentplane`. Litestream keeps a copy in private Blob Storage, and a Blob lease selects one writer. Before a handoff or stop, the writer closes its write gate, runs `litestream sync -wait`, records the handover and releases the lease. A refused write gets 503 with `Retry-After`.
+- **First start after the move:** if Blob has no replica and `/data/agentplane.db` exists, the writer copies it, checks `PRAGMA integrity_check`, and then replicates it. Keep the share copy until a later start restores from Blob and the data is verified; then delete it by hand. Container Apps keeps one active revision and one replica.
 - **What is lost at a stop:** only waiters of long polls (the clients poll again) and the first-seen time of an
   item that no one read while it ran (it becomes the time of the first read, as when no one watches).
 - **Runs** move on when they are read and at the sweep, which runs only while a replica is up. A caller that waits

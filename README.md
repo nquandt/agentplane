@@ -76,8 +76,11 @@ platform agent).
 | `AGENTPLANE_DEV_AUTH=1` | No sign-in; the caller comes from `x-agentplane-principal`, `-name`, `-groups`, `-roles`, `-chain`. Never in a deployment. |
 | `AGENTPLANE_DEV_PEOPLE` | With dev sign-in: a JSON file of `{ principal, name, groups, roles }`. `/config.json` gives it as `devPeople`. |
 | `AGENTPLANE_ENVIRONMENT` | The environment of the definitions to use. Default `dev`. |
-| `AGENTPLANE_DB` | The SQLite file. Default: in memory. |
-| `AGENTPLANE_DB_JOURNAL` | `wal` (default) or `delete`. Use `delete` for a file on Azure Files. |
+| `AGENTPLANE_DB` | The SQLite file on local disk. Default: in memory. The deployment uses `/var/lib/agentplane/agentplane.db`. |
+| `AGENTPLANE_REPLICA_ACCOUNT`, `AGENTPLANE_REPLICA_CONTAINER`, `AGENTPLANE_REPLICA_PATH` | The Blob account, private container and prefix. Set all three to enable the shared handoff library. |
+| `AGENTPLANE_REPLICA_ENDPOINT`, `AGENTPLANE_REPLICA_SYNC_INTERVAL` | Optional Blob endpoint for an emulator and Litestream sync interval. |
+| `AGENTPLANE_LEGACY_DB` | Old database on the file share. Imported only when the Blob replica is empty. |
+| `LITESTREAM_REPLICA_URL`, `LITESTREAM_AZURE_ACCOUNT_KEY` | Litestream's replica address and Blob credential. The deploy sets the address and stores the key as a secret. |
 | `AGENTPLANE_SAND_URL` | Sand's API. Set: the conversations run on Sand. |
 | `AGENTPLANE_SAND_AUDIENCE` | The audience of Sand's API, for example `api://<app ID of Sand's API>`. The token comes from `DefaultAzureCredential` (a managed identity; `AZURE_CLIENT_ID` for a user-assigned one). |
 | `AGENTPLANE_SAND_HARNESS` | The harness of new sessions. Default `omp` (Sand has turned off the `claude` harness). |
@@ -122,8 +125,8 @@ polls, so a forgotten tab does not keep the products up.
 
 ```bash
 docker build -t agentplane .
-docker run -p 8080:8080 -v <registry>:/registry:ro -v agentplane-data:/data \
-  -e AGENTPLANE_REGISTRY=/registry -e AGENTPLANE_DB=/data/agentplane.db ... agentplane
+docker run -p 8080:8080 -v <registry>:/registry:ro -v agentplane-data:/var/lib/agentplane \
+  -e AGENTPLANE_REGISTRY=/registry -e AGENTPLANE_DB=/var/lib/agentplane/agentplane.db ... agentplane
 ```
 
 The image builds the web app when `web/package.json` is there. It runs `bun src/main.ts serve` as the user `bun`
@@ -162,7 +165,7 @@ and Docker with `buildx`.
    with the tenant's values. It has identifiers only, never a credential. There are no defaults: a missing required
    field stops the deploy before any change, and names the field.
 2. The first time (the owner): `bun scripts/deploy.ts --config <profile> --base-only`
-   makes or updates the identity, the log workspace, the environment, the storage account and its file share.
+   makes or updates the identity, the log workspace, the environment, the storage account, its file share and the private Blob replica container.
 3. `bun scripts/deploy.ts --config <profile> --dry-run --tag v<version>` shows the changes
    (`az deployment group what-if`) and changes nothing.
 4. `bun scripts/deploy.ts --config <profile> --tag v<version> --build local` builds the image with the local
@@ -186,6 +189,18 @@ A webhook caller's `secretEnv` names an environment variable. The deploy reads i
 the shell before the deploy; it is never printed), checks it (`whsec_` and base64 of at least 24 bytes), and gives it
 to the app as a container app secret (`webhook-secret-<n>`) behind that variable. A missing or invalid secret stops
 the deploy.
+
+### SQLite handoff
+
+The deployed database is on local disk in WAL mode. Litestream replicates it to a private Blob container, and a Blob lease selects one writer. The registry remains on the Azure Files share.
+
+Upgrade from a deployment that kept the database on Azure Files:
+
+1. The owner runs `bun scripts/deploy.ts --config <profile> --base-only` once to create the Blob container.
+2. Deploy the new image. If the replica is empty and `/data/agentplane.db` exists, the first writer copies it, checks `PRAGMA integrity_check`, and starts replication.
+3. Keep the old file until a later start has restored from Blob and the data is verified. Then delete `/data/agentplane.db` by hand from the share.
+
+Do not roll back to an image that uses the share database after the new version has written to Blob; that old image will reopen the stale file.
 
 ### Release (CI)
 

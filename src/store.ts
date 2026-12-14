@@ -1,6 +1,6 @@
 /**
- * The conversation store (decision AP-3, 2026-12-14: SQLite only, bun:sqlite on one instance. No move to Postgres.
- * More than one replica is not planned; see nquandt/sqliteless for the one-writer patterns).
+ * The conversation store (decision AP-3: SQLite only). In deploy it is a local WAL file, replicated to Blob Storage by
+ * Litestream; @agentplane/handoff uses a Blob lease to select one writer. No move to Postgres.
  *
  * One copy of each record: the store keeps the conversations, their members and actors, the people who signed in,
  * and references to Sand. It keeps no agent output and no message text of a chat; those are in Sand's transcript. An
@@ -19,8 +19,6 @@ import { Database } from "bun:sqlite";
 export type Visibility = "team" | "private";
 export type ConversationKind = "chat" | "thread";
 export type ConversationStatus = "idle" | "working" | "failed";
-/** `delete` for a database on Azure Files (SMB has no shared memory for WAL). */
-export type JournalMode = "wal" | "delete";
 
 export interface Conversation {
   id: string;
@@ -227,22 +225,29 @@ const personOf = (row: PersonRow): PersonRecord => ({
 
 export interface StoreOptions {
   now?: () => Date;
-  journal?: JournalMode;
+  /** false for a database whose schema is initialized by the handoff writer. */
+  initialize?: boolean;
 }
 
 export class ConversationStore {
   private readonly db: Database;
+  private readonly ownsDb: boolean;
   private readonly now: () => Date;
 
-  constructor(path = ":memory:", options: StoreOptions | (() => Date) = {}) {
+  constructor(path: string | Database = ":memory:", options: StoreOptions | (() => Date) = {}) {
     const settings = typeof options === "function" ? { now: options } : options;
     this.now = settings.now ?? (() => new Date());
-    const journal = settings.journal ?? "wal";
-    if (journal !== "wal" && journal !== "delete") throw new Error(`the journal mode must be "wal" or "delete", not "${journal}"`);
-    this.db = new Database(path, { create: true, strict: true });
-    this.db.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = ${journal.toUpperCase()}; PRAGMA foreign_keys = ON;`);
-    this.db.exec(SCHEMA);
-    this.migrate();
+    this.ownsDb = typeof path === "string";
+    if (typeof path === "string") {
+      this.db = new Database(path, { create: true, strict: true });
+      this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    } else {
+      this.db = path;
+    }
+    if (settings.initialize !== false) {
+      this.db.exec(SCHEMA);
+      this.migrate();
+    }
   }
 
   /** Additive: add the phase 1b columns, and give phase 1 records a kind, members and an activity time. */
@@ -263,7 +268,7 @@ export class ConversationStore {
   }
 
   close() {
-    this.db.close();
+    if (this.ownsDb) this.db.close();
   }
 
   /** Give a team to the phase 1 records, from the registry. */
