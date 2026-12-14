@@ -4,7 +4,7 @@ import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
-import { ENGINEERS, EXAMPLE, PERSON, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
+import { ENGINEERS, EXAMPLE, finishTurns, PERSON, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
 const BEN = "user:22222222-2222-2222-2222-222222222222";
@@ -27,9 +27,17 @@ let sand: FakeSand;
 let api: (request: Request) => Promise<Response>;
 const config: ClientConfig = { auth: "dev", devPeople: [{ principal: ADA, name: "Ada Lab", groups: [LAB_TEAM], roles: [] }] };
 
-function setup(delayMs = 0, answer?: ConstructorParameters<typeof FakeSand>[0] extends infer T ? (T extends { answer?: infer A } ? A : never) : never) {
-  store = new ConversationStore();
-  sand = new FakeSand({ delayMs, answer });
+// The store's clock: the real time and a skew that a test moves on (no test waits on a timer).
+let skew = 0;
+const later = (ms: number) => {
+  skew += ms;
+};
+
+/** The fake Sand is manual: a turn runs until the test ends it with `finishTurns` (or the interrupt). */
+function setup(answer?: ConstructorParameters<typeof FakeSand>[0] extends infer T ? (T extends { answer?: infer A } ? A : never) : never) {
+  skew = 0;
+  store = new ConversationStore(":memory:", { now: () => new Date(Date.now() + skew) });
+  sand = new FakeSand({ manual: true, answer });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), config, conversations: { store, sand, environment: "dev" } });
 }
 beforeEach(() => setup());
@@ -47,6 +55,11 @@ async function call(method: string, path: string, as: As, body?: unknown, signal
 }
 
 const signIn = (...people: As[]) => Promise.all(people.map((as) => call("GET", "/v1/me", as)));
+
+/** Until a long poll waits on the turn in the fake Sand (a listener of the session): yield to the event loop. */
+async function waitingOnSand() {
+  while (![...sand.sessions.values()].some((session) => session.listeners.size > 0)) await new Promise((resolve) => setImmediate(resolve));
+}
 
 async function newChat(as: As = ada, extra: Record<string, unknown> = {}) {
   return call("POST", "/v1/chats", as, { agentId: "lab", content: "What is the status of sample 42?", clientRequestId: "c1", ...extra });
@@ -126,8 +139,8 @@ describe("chats", () => {
     await signIn(ben);
     const one = (await newChat(ada, { clientRequestId: "one" })).body.conversation.id;
     const two = (await newChat(ada, { clientRequestId: "two", members: [BEN] })).body.conversation.id;
-    // A later millisecond: times in the same millisecond sort by row (a flaky order on a fast runner).
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // A later time: times in the same millisecond sort by row.
+    later(1000);
     await call("POST", `/v1/conversations/${one}/messages`, ada, { content: "again", clientRequestId: "m1" });
     expect((await call("GET", "/v1/chats", ada)).body.chats.map((c: any) => c.id)).toEqual([one, two]);
     expect((await call("GET", "/v1/chats", ben)).body.chats.map((c: any) => c.id)).toEqual([two]);
@@ -169,7 +182,6 @@ describe("chats", () => {
 
 describe("messages", () => {
   test("the second member sends; the long poll gives the messages from Sand's transcript", async () => {
-    setup(50);
     await signIn(ada, ben);
     const id = (await newChat(ada, { members: [BEN] })).body.conversation.id;
     const sent = await call("POST", `/v1/conversations/${id}/messages`, ben, { content: "And part **43**?", clientRequestId: "m1" });
@@ -182,7 +194,8 @@ describe("messages", () => {
     expect(again.body.created).toBe(false);
     expect(again.body.message.id).toBe(sent.body.message.id);
 
-    // Wait until both turns end.
+    // End both turns, then read until the conversation is idle.
+    await finishTurns(sand);
     let cursor = 0;
     const all: any[] = [];
     for (let i = 0; i < 10; i++) {
@@ -217,20 +230,22 @@ describe("messages", () => {
   });
 
   test("a long poll answers at a change of the status, also with no new message", async () => {
-    setup(300, () => null);
+    setup(() => null);
     const id = (await newChat()).body.conversation.id;
     const first = await call("GET", `/v1/conversations/${id}/messages`, ada);
     expect(first.body.conversation.status).toBe("working");
-    const started = Date.now();
-    const page = await call("GET", `/v1/conversations/${id}/messages?after=${first.body.cursor}&wait=20`, ada);
-    expect(Date.now() - started).toBeLessThan(5000);
+    const poll = call("GET", `/v1/conversations/${id}/messages?after=${first.body.cursor}&wait=20`, ada);
+    await waitingOnSand();
+    await finishTurns(sand);
+    // The poll answers at the failure, long before its wait of 20 s (the test's time limit is 5 s).
+    const page = await poll;
     expect(page.body.messages).toEqual([]);
     expect(page.body.conversation.status).toBe("failed");
   });
 
   test("a long poll with no new message ends at the wait", async () => {
     const id = (await newChat()).body.conversation.id;
-    await Bun.sleep(5);
+    await finishTurns(sand);
     const first = await call("GET", `/v1/conversations/${id}/messages`, ada);
     const started = Date.now();
     const page = await call("GET", `/v1/conversations/${id}/messages?after=${first.body.cursor}&wait=1`, ada);
@@ -240,23 +255,21 @@ describe("messages", () => {
   });
 
   test("a long poll ends when another member sends", async () => {
-    setup(10_000);
     await signIn(ben);
     const id = (await newChat(ada, { members: [BEN] })).body.conversation.id;
     const first = await call("GET", `/v1/conversations/${id}/messages`, ada);
-    const started = Date.now();
     const poll = call("GET", `/v1/conversations/${id}/messages?after=${first.body.cursor}&wait=20`, ada);
-    await Bun.sleep(20);
+    await waitingOnSand();
     await call("POST", `/v1/conversations/${id}/messages`, ben, { content: "me too", clientRequestId: "m1" });
+    // The poll answers at the message, long before its wait of 20 s (the test's time limit is 5 s).
     const page = await poll;
-    expect(Date.now() - started).toBeLessThan(5000);
     expect(page.body.messages.map((m: any) => [m.text, m.status])).toEqual([["me too", "working"]]);
   });
 
   test("a failed turn: the person's message and the conversation are failed", async () => {
-    setup(0, () => null);
+    setup(() => null);
     const id = (await newChat()).body.conversation.id;
-    await Bun.sleep(5);
+    await finishTurns(sand);
     const page = await call("GET", `/v1/conversations/${id}/messages`, ada);
     expect(page.body.conversation.status).toBe("failed");
     expect(page.body.messages.map((m: any) => m.status)).toEqual(["failed"]);
@@ -270,7 +283,7 @@ describe("messages", () => {
 
   test("the store keeps no message text", async () => {
     const id = (await newChat()).body.conversation.id;
-    await Bun.sleep(5);
+    await finishTurns(sand);
     await call("GET", `/v1/conversations/${id}/messages`, ada);
     expect(JSON.stringify(store.get(id))).not.toContain("sample 42");
     expect(JSON.stringify(store.inputsByPrompt(id).values().toArray())).not.toContain("sample 42");
@@ -378,16 +391,19 @@ describe("the agent's work in a conversation", () => {
   }
 
   test("tool calls by turn, with status and duration; a failed gateway tool shows its error", async () => {
-    setup(150);
     const created = await newChat(ada, { content: "Ask GitHub who I am" });
     const id = created.body.conversation.id;
+    // A read while the tool runs, then the turn ends 150 ms later by the store's clock.
+    const running = await call("GET", `/v1/conversations/${id}/messages`, ada);
+    expect(running.body.activity.find((entry: any) => entry.name === "read")).toMatchObject({ status: "running" });
+    later(150);
+    await finishTurns(sand);
     const { activity, seen } = await untilIdle(id);
     const turn = activity[0].turn;
     expect(typeof turn).toBe("string");
     const read = activity.find((entry) => entry.name === "read");
     expect(read).toMatchObject({ kind: "tool", status: "ok", turn, input: "README.md", error: null });
-    expect(seen).toContain(`${read.id}:running`);
-    expect(read.durationMs).toBeGreaterThanOrEqual(100);
+    expect(read.durationMs).toBeGreaterThanOrEqual(150);
     const github = activity.find((entry) => entry.name === "github__get_me");
     expect(github).toMatchObject({ kind: "tool", status: "error", turn, error: "no tool github__get_me" });
 
@@ -406,7 +422,6 @@ describe("the agent's work in a conversation", () => {
 
 describe("stop a running turn", () => {
   test("a member stops it; the turn is stopped, the running tool canceled", async () => {
-    setup(3000);
     await signIn(ben, sponsor);
     const id = (await newChat(ada, { members: [BEN] })).body.conversation.id;
     const first = await call("GET", `/v1/conversations/${id}/messages`, ada);
@@ -436,9 +451,9 @@ describe("stop a running turn", () => {
   });
 
   test("a failed turn says why", async () => {
-    setup(5, () => null);
+    setup(() => null);
     const id = (await newChat()).body.conversation.id;
-    await Bun.sleep(30);
+    await finishTurns(sand);
     const page = await call("GET", `/v1/conversations/${id}/messages`, ada);
     expect(page.body.conversation.status).toBe("failed");
     expect(page.body.turn).toMatchObject({ phase: "failed", error: "the fake turn failed" });

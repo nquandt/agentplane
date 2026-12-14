@@ -9,7 +9,7 @@ import { THREAD_NOTE } from "../src/registry/instructions.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
-import { ENGINEERS, EXAMPLE, PERSON, LAB_TEAM } from "./helpers.ts";
+import { ENGINEERS, EXAMPLE, finishTurns, PERSON, LAB_TEAM } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
 const ADA = `user:${PERSON}`;
@@ -28,9 +28,10 @@ let sand: FakeSand;
 let api: (request: Request) => Promise<Response>;
 const files: string[] = [];
 
-function setup(options: { path?: string; delayMs?: number; sand?: FakeSand } = {}) {
+/** The fake Sand is manual: a turn runs until the test ends it with `settle`. */
+function setup(options: { path?: string; sand?: FakeSand } = {}) {
   store = new ConversationStore(options.path ?? ":memory:", { journal: "delete" });
-  sand = options.sand ?? new FakeSand({ delayMs: options.delayMs ?? 0 });
+  sand = options.sand ?? new FakeSand({ manual: true });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand, environment: "dev" } });
 }
 
@@ -63,7 +64,7 @@ async function newThread(content = "@Lab what is the status of sample 42?") {
 const say = (id: string, as: As, content: string, clientRequestId: string) => call("POST", `/v1/conversations/${id}/messages`, as, { content, clientRequestId });
 const prompts = () => [...sand.sessions.values()].flatMap((session) => session.prompts);
 const messages = async (id: string, after = 0) => (await call("GET", `/v1/conversations/${id}/messages?after=${after}`, ada)).body;
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const settle = () => finishTurns(sand);
 
 describe("mentions", () => {
   const agent = { id: "lab", displayName: "Lab" };
@@ -206,7 +207,7 @@ describe("threads: the agent answers when mentioned", () => {
   });
 
   test("while a turn runs: a message with no mention is only stored; a mention queues a second prompt", async () => {
-    setup({ delayMs: 60_000 });
+    setup();
     const id = await newThread();
     expect((await messages(id)).conversation.status).toBe("working");
     await say(id, ben, "meanwhile: 42 arrived", "b1");
@@ -222,7 +223,6 @@ describe("threads: the agent answers when mentioned", () => {
       ["meanwhile: 42 arrived", null],
       ["@lab also 43?", "working"],
     ]);
-    for (const session of sand.sessions.values()) for (const prompt of session.prompts) clearTimeout(prompt.timer);
   });
 
   test("a chat is unchanged: every message goes to the agent", async () => {
