@@ -465,6 +465,8 @@ export function createApi(options: ApiOptions): Api {
       switchboardProfile: persona?.switchboardProfile,
       instructions,
       ...(servers ? { mcp: { servers } } : {}),
+      // No answer path for the agent's questions yet: the agent asks in its answer, and the person replies.
+      questions: { route: "off" },
       clientRequestId: requestId,
     });
     let conversation: Conversation;

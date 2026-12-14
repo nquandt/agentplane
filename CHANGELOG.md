@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix (Sand E6): each Sand session of a chat, a thread or a run sets `questions: { route: "off" }`. Before, Sand's
+  default for a host is `parent`: an omp `ask` waited for Agent Plane, which has no answer path, so the turn hung (a
+  chat until Stop, a run until the inactivity resume). Now the agent has no `ask` tool; it decides and says its choice.
+  Sand 0.33.0 or later applies the field; an older Sand ignores it.
+- Fix (transcript): a read of Sand's items took one page of 500. A session with more changed items lost the newest
+  ones: the cursor went to the session's last seq. `HttpSandClient` now reads every page (2000 items, Sand's most),
+  and keeps the cursor where the read is complete. This also fixes the last message of a long run in `message` mode.
+- Docs: the README "Compatibility" table names Sand 0.33.0 for a run for a person (R-7 shipped in 0.33.0).
+
 ## 0.10.1
 
 - Change (platform ADR 0016): the image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane:<tag>`, pushed

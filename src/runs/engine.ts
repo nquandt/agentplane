@@ -307,6 +307,8 @@ export class RunEngine {
           instructions: session.instructions,
           ...(session.mcp ? { mcp: session.mcp } : {}),
           policy: session.policy,
+          // A run has no channel for the agent's questions: the agent decides and reports (Sand E6, route "off").
+          questions: { route: "off" },
           ...(run.model ? { model: run.model } : {}),
           ...(this.options.sessionLimits ? { limits: { timeoutSeconds: run.timeoutSeconds, ...(run.maxTurns ? { maxTurns: run.maxTurns } : {}) } } : {}),
           clientRequestId: await stableId("run-session", run.resumes === 0 ? run.id : `${run.id}/r${run.resumes}`),
