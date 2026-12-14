@@ -74,7 +74,7 @@ On start, the app reads `/config.json`.
 | `bun run typecheck` | Type check only. |
 | `bun test` | The tests of `src/` (the copy helper, the code blocks of a message, and the run test form: the form of a schema, the JSON fallback, the request body, the output check, the run's state). |
 | `bun run mock` | The mock server. `PORT` changes the port (default 8080). `MOCK_REPLY_MS` changes the answer time (also of a run). `MOCK_SAND_WEB_URL` gives runs a Sand link. A run input with the word "fail" fails. |
-| `bun run e2e` | A Playwright test of the run test form against a running server (mock or real, with a build). `BASE_URL` changes the address. Not in CI (no browser there). |
+| `bun run e2e` | A Playwright test of the run test form against a running server (mock or real, with a build). `BASE_URL` changes the address. CI runs it against the mock server in Chromium. |
 | `bun run shots` | Screenshots with Playwright into `web/shots`. Start the mock server with a build first. `BASE_URL` changes the address. |
 
 ## Files
