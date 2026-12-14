@@ -1,11 +1,12 @@
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
+import { NotFoundPage } from "@/components/not-found.tsx";
 import { Shell } from "@/components/shell.tsx";
 import { AgentPage } from "./routes/agent.tsx";
 import { DirectoryPage } from "./routes/agents.tsx";
 import { ChatPage, ChatsIndex, ChatsLayout } from "./routes/chats.tsx";
 import { ChannelPage, RoomsIndex, RoomsLayout, ThreadPage } from "./routes/rooms.tsx";
 
-const root = createRootRoute({ component: Shell });
+const root = createRootRoute({ component: Shell, notFoundComponent: NotFoundPage });
 const index = createRoute({ getParentRoute: () => root, path: "/", beforeLoad: () => { throw redirect({ to: "/chats" }); } });
 
 const chats = createRoute({ getParentRoute: () => root, path: "/chats", component: ChatsLayout });

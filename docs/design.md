@@ -9,7 +9,7 @@ Agent Plane.
 | --- | --- |
 | `src/registry/schema.ts` | The schema of one file (zod). |
 | `src/registry/load.ts` | Reads a registry folder. A registry with an error is refused as a whole. |
-| `src/registry/check.ts` | The checks across files: pools, A2A edges, elevations, persona files. |
+| `src/registry/check.ts` | The checks across files: pools, A2A edges, elevations, persona files, one identity for one agent. |
 | `src/registry/instructions.ts` | What a Sand session of an agent gets: the instructions (header and persona file, at most 32 KiB) and the gateway tools of the grants. |
 | `src/auth.ts` | Turns a request into a `Caller` (Entra or dev). |
 | `src/access.ts` | The decisions, each with a reason code. |
@@ -17,7 +17,7 @@ Agent Plane.
 | `src/messages.ts` | Sand's transcript items as chat messages. |
 | `src/mention.ts` | A thread's mention of the agent, and the prompt of a mention with the messages since the last prompt (0.6.0). |
 | `src/store.ts` | The conversation store (SQLite, `bun:sqlite`; AP-3). Conversations, members, actors, input receipts, people, the first time of each item, and the people's messages of threads (`thread_messages`, 0.6.0). No other message text. |
-| `src/sand.ts` | `SandClient`, the Sand API as Agent Plane uses it (sand `docs/agent-host.md`): `HttpSandClient` and `FakeSand`. |
+| `src/sand.ts` | `SandClient`, the Sand API as Agent Plane uses it (sand `docs/agent-host.md`, and the requests of sand `docs/elicitation.md`): `HttpSandClient` and `FakeSand` (with `ask`, `cancelRequest` and `park` for the tests of questions). |
 | `src/web.ts` | Serves the web app (`web/dist`), with the security headers. |
 | `src/activity.ts` | The agent's work in a turn (tool calls, status, duration) from Sand's transcript, for the web app. |
 | `src/runs/` | Typed runs ([runs.md](runs.md)): the API and its OpenAPI document, the engine (sweep, resume, end of a run), the store, the output tools, the policy, the webhooks and the fake agent of the fake Sand. |

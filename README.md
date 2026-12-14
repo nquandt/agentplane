@@ -23,6 +23,9 @@ and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent
   `@Lab`, `@Sandbox Agent`). The other messages are stored by Agent Plane and shown in the thread; the next
   mention sends them to the agent before the question, so the agent has the whole thread
   ([docs/api.md](docs/api.md), "Threads: the agent answers when mentioned"). A chat sends every message to the agent.
+- Questions of the agent (Sand E6, route `parent`): in a chat or a thread, the agent can ask. The question shows in
+  the conversation with a form, and a person who can write answers it; the answer goes to Sand. With Sand 0.33.0 or
+  later ([docs/api.md](docs/api.md), "Questions of the agent"). A run has no questions (route `off`).
 - A conversation store (SQLite). It keeps conversations, members, actors, the people who signed in, references to
   Sand, and the people's messages of threads (`thread_messages`). It keeps no other message text.
 - `HttpSandClient`: the Sand agent host contract (sand `docs/agent-host.md`, section 11), with an app-only token
@@ -31,7 +34,8 @@ and [ADR 0007](https://github.com/nquandt/platform/blob/main/docs/adr/0007-agent
   the conversation's persona; no persona chosen: the agent's first persona) and the gateway tools of its grants
   (`<upstream>__*` for each grant, on the gateway `AGENTPLANE_SAND_GATEWAY`).
 - Typed runs ([docs/runs.md](docs/runs.md), platform ADR 0013): run personas with input and output schemas,
-  `POST /v1/runs`, `GET /v1/runs/{id}` with a long poll, cancel, problem+json errors, and `GET /v1/openapi.json`.
+  `POST /v1/runs`, `GET /v1/runs/{id}` with a long poll, cancel, problem+json errors, and `GET /v1/openapi.json`
+  (with a token, it has the schemas of each run persona that the caller may invoke).
   Services call with the app role `AgentPlane.Invoke`. A run can be a person's work (R-7, `identity.mode:
   on-behalf-of`): the person's logins in Sand, the run's repository list, private to the caller and the person.
 - Entra sign-in (scope `AgentPlane.Use`; app role `AgentPlane.Invoke` for a service) and a dev sign-in from headers, with a list of dev people for the web app.
@@ -129,7 +133,7 @@ on port 8080.
 
 | Agent Plane | Sand | Sand agent host API |
 |---|---|---|
-| Unreleased | As 0.10.x. Each session sets `questions: { route: "off" }` (Sand E6): Sand 0.33.0 or later applies it; an older Sand ignores the field | 1 |
+| Unreleased | As 0.10.x. The questions of the agent in a chat or a thread (route `parent`, Sand E2, E6 and E8a) need Sand 0.33.0 or later (0.33.1 or later for a parked session); with an older Sand a chat works as before and shows no questions. A run sets `questions: { route: "off" }`: Sand 0.33.0 or later applies it; an older Sand ignores the field | 1 |
 | 0.10.x | 0.23.0 or later for an agent's run; a run for a person (R-7) needs Sand 0.33.0 or later and Agent Plane's `SAND_SERVICES` entry with the modes `["agent-host", "app"]` | 1 |
 | 0.9.x | 0.23.0 or later (as 0.8.x; a run's end deletes its sandbox with `DELETE /v1/sandboxes/<id>`) | 1 |
 | 0.8.x | 0.23.0 or later (runs: `policy` R-15, `limits` S5, the host relay R-12) | 1 |

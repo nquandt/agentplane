@@ -60,10 +60,27 @@ interface Message {
 
 // The state of the agent's turn, for the status line of a conversation.
 interface Turn {
-  phase: "idle" | "starting" | "working" | "failed" | "stopped";
+  phase: "idle" | "starting" | "working" | "input" | "failed" | "stopped";
   promptId: string | null;    // the open or last prompt (Sand prompt ID)
   error: string | null;       // failed: why, from Sand (at most 2048 characters)
   stoppedBy: Principal | null; // stopped: the member who stopped it
+  parked?: true;              // input: Sand stopped the sandbox while the agent waits; the answer starts it again
+}
+
+// An open question of the agent (Sand's request of kind "question" or "choice"). No raw HTML of a form.
+interface Question {
+  id: string;                 // Sand's request ID
+  turn: string | null;        // the turn that asks (Message.turn)
+  kind: "question" | "choice";
+  title: string;
+  options: string[];          // the choices of a request with one question
+  allowOther: boolean;        // true: a value that is not an option is valid (free text)
+  questions: { id: string; header?: string; text: string; options: string[]; multiSelect: boolean;
+               defaults?: string[]; optional?: boolean }[];   // empty: one question, the title
+  form: { fields: { name: string; label: string; kind: "choice" | "text"; multi: boolean; required: boolean;
+                    options?: { value: string; label: string }[]; other: boolean; multiline: boolean;
+                    defaults: string[] }[] } | null;          // the agent's HTML form, by field
+  createdAt: string;
 }
 
 // The agent's work in a turn: a tool call, a sub-agent, a background job or a notice of Sand's transcript.
@@ -129,7 +146,8 @@ that a private conversation exists. A write with a `clientRequestId` that was us
 | --- | --- | --- |
 | `GET /config.json` (no sign-in) | | `{ auth: "entra" \| "dev", tenantId?, clientId?, scope?, devPeople? }` |
 | `GET /healthz` (no sign-in) | | `{ ok: true }` |
-| `GET /v1/version` (no sign-in) | | `{ version, api, requires: { sand: { version, api } } }`. `api` is the version of this contract; a breaking change increments it. |
+| `GET /v1/version` (no sign-in) | | `{ version, api, requires: { sand: { version, api, questions } } }`. `api` is the version of this contract; a breaking change increments it. `questions`: the Sand version that the questions of the agent need. |
+| `GET /v1/openapi.json` (sign-in optional) | | The OpenAPI 3.1 document of the run API. With a token, also the schemas of each run persona that the caller may invoke ([runs.md](runs.md)). A token that is not valid: `401`. |
 | `GET /v1/me` | | `{ principal, name, groups, roles }` |
 | `GET /v1/people` | `?q=` | `{ people: Person[] }`: the people who signed in to Agent Plane before |
 | `GET /v1/agents` | | the agents that the caller may invoke (phase 0) |
@@ -145,12 +163,41 @@ that a private conversation exists. A write with a `clientRequestId` that was us
 | `GET /v1/rooms/{team}/threads` | | `{ threads: Conversation[] }`, newest activity first |
 | `POST /v1/rooms/{team}/threads` | `{ agentId, content, clientRequestId, persona?, title? }` | `201 { conversation, created }` |
 | `GET /v1/conversations/{id}` | | `{ conversation }` |
-| `GET /v1/conversations/{id}/messages` | `?after=<seq>&wait=<s>` | `{ messages: Message[], activity: Activity[], turn: Turn, cursor, conversation }`. `wait` (0 to 25) is a long poll: the answer comes at the first new message or at the end. |
+| `GET /v1/conversations/{id}/messages` | `?after=<seq>&wait=<s>` | `{ messages: Message[], activity: Activity[], turn: Turn, questions: Question[], cursor, conversation }`. `wait` (0 to 25) is a long poll: the answer comes at the first new message or at the end. `questions` has all the open questions of the agent (not only the new ones). |
+| `GET /v1/conversations/{id}/questions` | | `{ questions: Question[] }`: the open questions of the agent. The readers of the conversation. |
+| `POST /v1/conversations/{id}/questions/{question}` | `{ clientRequestId, values?: string[][], fields?: Record<string, string \| string[]> }` | `{ answered, delivered, parked }`: the answer to an open question. The people who can write, as for a message. `400 invalid_answer`: Sand refused the answer (the message has the reason); `409 not_open`: the question is not open any more. |
 | `POST /v1/conversations/{id}/messages` | `{ content, clientRequestId }` | `201 { message, created }`. In a thread, a message with no mention of the agent starts no turn: `message` has no `status` and no `turn`. |
 | `POST /v1/conversations/{id}/interrupt` | `{ clientRequestId? }` (optional body) | `{ interrupted: true, promptId }`: stop the running turn. The people who can write (a chat's members; in a thread, the people who can invoke the agent). `409 not_working`: no turn runs; `409 not_started`: the prompt waits and its turn has not started. |
 
 The phase 1 paths stay: `POST /v1/agents/{id}/conversations` makes a chat with one member,
 `POST /v1/conversations/{id}/inputs` is the same as `POST .../messages`, and `GET .../events` reads Sand's events.
+
+## Questions of the agent
+
+Since the release after 0.10.1, with Sand 0.33.0 or later (Sand E2 and E6, sand `docs/elicitation.md`).
+
+- **The route.** Each Sand session of a chat or a thread sets `questions: { route: "parent" }`: Agent Plane is the
+  parent, and the agent has its `ask` tool. A run sets `off`: the agent has no `ask` tool, decides, and says its
+  choice (docs/runs.md).
+- **An open question.** While a prompt is open, each read of the messages also reads Sand's open requests of the
+  session (`GET /v1/sessions/<id>/requests?status=open`) and gives the ones of kind `question` and `choice` as
+  `questions`. Then `turn.phase` is `input`, and the conversation stays `working`. A new or a closed question also
+  ends a long poll. A chat session has Sand's approval mode `auto`: no permission request comes.
+- **The answer.** `POST .../questions/{question}` sends Sand's `POST /v1/sessions/<id>/requests/<request ID>` as the
+  agent host, with the person as the actor (`x-sand-actor`), and `resolution: { type: "answer", values, fields }`.
+  `values` has one value list for each question, in order. `fields` gives the values by question ID (or number, from
+  1), or by field name for a form. Sand checks the answer: each value is an option unless `allowOther` (or the
+  field's `other`), and a required question has a value. The people who can write answer: a chat's members, and in a
+  thread the people who can invoke the agent. A reader who cannot write (a sponsor, an auditor) sees the question.
+- **Canceled.** The agent can cancel its question, and a stop (`POST .../interrupt`) or the end of the turn cancels
+  it. Then it is not in `questions`, and an answer is `409 not_open`.
+- **Away.** Sand can park a session that only waits for an answer (E8a): its sandbox stops, and the session is
+  `paused`. The question stays open: a new read shows it with `turn.parked: true` ("waiting for your answer"). The
+  answer is stored (`delivered: false, parked: true`) and starts the sandbox again; the agent goes on.
+- **Not used.** Agent Plane does not escalate a question (`.../escalate`): the owner of the session is the agent, not
+  a person, so an escalation reaches nobody. The people of the conversation are the ones who answer.
+- **An older Sand.** A Sand before 0.33.0 has no list of requests (404): `questions` is empty, and an open question of
+  the agent waits until a member stops the turn, as before.
 
 ## Threads: the agent answers when mentioned
 
@@ -238,7 +285,8 @@ These details add to the contract above. They do not change it.
 - **Turn.** `turn.phase` is `starting` while a prompt is open and Sand's session is not running yet (`starting`,
   `moving` or `paused`: the sandbox starts) or no prompt has started; `working` while the agent works on a prompt;
   `failed` with Sand's `failure.error` (Sand redacts it) when the last prompt failed; `stopped` when a member stopped
-  the last prompt; else `idle`. A change of the phase also ends a long poll.
+  the last prompt; else `idle`. `input` while a prompt is open and the agent waits for the answer to its question
+  ("Questions of the agent"). A change of the phase also ends a long poll.
 - **Stop.** `POST .../interrupt` calls Sand's `POST /v1/sessions/<id>/interrupt` as the agent host, with the member
   as the actor (`x-sand-actor`), as a message does. Sand sends `turn.interrupt` to the harness; the prompt ends as
   canceled, its running tools as `canceled`, and the conversation is `idle` again (not `failed`). Agent Plane records

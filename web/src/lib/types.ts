@@ -40,12 +40,39 @@ export interface Message {
   turn?: string;
 }
 
-/** The state of the agent's turn (docs/api.md, `Turn`). */
+/** The state of the agent's turn (docs/api.md, `Turn`). `input`: the agent waits for the answer to its question. */
 export interface Turn {
-  phase: "idle" | "starting" | "working" | "failed" | "stopped";
+  phase: "idle" | "starting" | "working" | "input" | "failed" | "stopped";
   promptId: string | null;
   error: string | null;
   stoppedBy: Principal | null;
+  /** `input`: the agent's sandbox is stopped while it waits; the answer starts it again. */
+  parked?: true;
+}
+
+/** An open question of the agent (docs/api.md, `Question`). */
+export interface Question {
+  id: string;
+  turn: string | null;
+  kind: "question" | "choice";
+  title: string;
+  options: string[];
+  allowOther: boolean;
+  questions: { id: string; header?: string; text: string; options: string[]; multiSelect: boolean; defaults?: string[]; optional?: boolean }[];
+  form: {
+    fields: {
+      name: string;
+      label: string;
+      kind: "choice" | "text";
+      multi: boolean;
+      required: boolean;
+      options?: { value: string; label: string }[];
+      other: boolean;
+      multiline: boolean;
+      defaults: string[];
+    }[];
+  } | null;
+  createdAt: string;
 }
 
 /** The agent's work in a turn (docs/api.md, `Activity`): a tool call, a sub-agent, a background job or a notice. */
