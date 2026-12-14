@@ -125,12 +125,15 @@ that a private conversation exists. A write with a `clientRequestId` that was us
 | Path | Body / query | Answer |
 | --- | --- | --- |
 | `GET /config.json` (no sign-in) | | `{ auth: "entra" \| "dev", tenantId?, clientId?, scope?, devPeople? }` |
+| `GET /healthz` (no sign-in) | | `{ ok: true }` |
 | `GET /v1/version` (no sign-in) | | `{ version, api, requires: { sand: { version, api } } }`. `api` is the version of this contract; a breaking change increments it. |
 | `GET /v1/me` | | `{ principal, name, groups, roles }` |
 | `GET /v1/people` | `?q=` | `{ people: Person[] }`: the people who signed in to Agent Plane before |
 | `GET /v1/agents` | | the agents that the caller may invoke (phase 0) |
 | `GET /v1/directory` | | every agent with `canInvoke` (phase 0) |
 | `GET /v1/agents/{id}` | | `{ agent: AgentDetail, access }`: the page of an agent. The callers of the directory see it (every signed-in caller); an unknown agent is a 404. |
+| `GET /v1/agents/{id}/access` | | `{ agent, principal, invoke, maintain }`: the caller's decisions, each `{ allow }` or `{ allow: false, reason, message }` |
+| `GET /v1/conversations` | `?agent=<id>` | `{ conversations: Conversation[] }`: the chats and threads that the caller may read (phase 1) |
 | `GET /v1/chats` | | `{ chats: Conversation[] }`: the chats where the caller is a member, newest activity first |
 | `POST /v1/chats` | `{ agentId, content, clientRequestId, members?: Principal[], persona?, title? }` | `201 { conversation, created }` |
 | `POST /v1/chats/{id}/members` | `{ principal }` | `{ conversation }`. A member adds; the new member must be able to invoke the agent. |

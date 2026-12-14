@@ -24,7 +24,7 @@
  *   AGENTPLANE_SAND_GATEWAY    the MCP gateway of Sand for the agents' grants, default "default"
  *   AGENTPLANE_FAKE_SAND=1     conversations on an in-memory fake Sand. Only with AGENTPLANE_DEV_AUTH=1.
  *   AGENTPLANE_FAKE_SAND_DELAY_MS  the time of a fake turn (default 1500)
- *   AGENTPLANE_SAND_SESSION_LIMITS=1  send a run's deadline and turn limit to Sand (Sand S5, after sand 0.22.0)
+ *   AGENTPLANE_SAND_SESSION_LIMITS=1  send a run's deadline and turn limit to Sand (Sand S5, sand 0.23.0 and later)
  *   AGENTPLANE_RUN_TOOLS_GATEWAY  the name of Agent Plane's agent-host entry in Sand's SAND_SERVICES, whose relay
  *                              (mcp: true) carries the output tools of runs (docs/runs.md). With the fake Sand:
  *                              "agentplane" by default; "off" turns them off.

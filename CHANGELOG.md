@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Docs: the README status names 0.10.x. `docs/api.md` lists `GET /healthz`, `GET /v1/conversations` and
+  `GET /v1/agents/{id}/access`. `docs/runs.md` names Sand 0.33.0 for a run for a person (R-7) and Sand 0.23.0 for S5.
 - Fix (Sand E6): each Sand session of a chat, a thread or a run sets `questions: { route: "off" }`. Before, Sand's
   default for a host is `parent`: an omp `ask` waited for Agent Plane, which has no answer path, so the turn hung (a
   chat until Stop, a run until the inactivity resume). Now the agent has no `ask` tool; it decides and says its choice.
