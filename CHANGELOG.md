@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix (web app): a path that the app does not know shows "This page does not exist" with links to the chats, the rooms
+  and the agents (before: a bare "Not Found"). A room that does not exist, or where the person can invoke no agent,
+  shows "This room is not available" (before: an empty channel, a composer, and the raw error).
 - Fix (`agentplane agent new`): the printed Switchboard release command has `--ref v<version>`
   (`gh workflow run release.yml --repo <repo> --ref v<version> -f tag=v<version>`). Without it the run used the default
   branch, and the environment `poc` accepts only tag refs. The deploy's missing-image message names the command too.

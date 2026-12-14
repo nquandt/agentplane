@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useNavigate, useParams } from "@tanstack/react-router";
-import { AtSign, ChevronDown, ChevronRight, Hash, MessageCircleReply, UsersRound, X } from "lucide-react";
+import { AtSign, ChevronDown, ChevronRight, Hash, MessageCircleReply, SearchX, UsersRound, X } from "lucide-react";
 import { useApp } from "@/components/app-context.tsx";
 import { Composer } from "@/components/composer.tsx";
 import { ConversationView } from "@/components/conversation.tsx";
 import { AgentAvatar, Empty, ErrorNote, PersonAvatar, cx } from "@/components/ui.tsx";
-import { api, newRequestId } from "@/lib/api.ts";
+import { ApiError, api, newRequestId } from "@/lib/api.ts";
 import { colorFor, initials, messageTime, shortTime, teamLabel } from "@/lib/format.ts";
 import { personName, refreshLists, rememberPeople, useLoad } from "@/lib/hooks.ts";
 import type { AgentSummary, Conversation, Room } from "@/lib/types.ts";
@@ -130,6 +130,16 @@ export function ChannelPage() {
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   }, [posts.length]);
+
+  // No such room (a wrong link, or a room with no agent that the person can invoke): no channel and no composer.
+  if ((threads.error instanceof ApiError && threads.error.status === 404) || (rooms.data && !room)) {
+    return (
+      <Empty icon={<SearchX className="size-7" />} title="This room is not available">
+        There is no such room, or you cannot invoke any agent of it. A room is the team of an agent.{" "}
+        <Link to="/rooms" className="text-accent-text hover:underline">All rooms</Link>
+      </Empty>
+    );
+  }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-app">
