@@ -8,6 +8,7 @@
   of the secret `AGENTPLANE_POC_PROFILE` (environment `poc`). No other change is necessary.
 - Dependabot (`.github/dependabot.yml`): Bun packages weekly (the root and `web/`), the Dockerfile's base images and
   the GitHub Actions monthly. Minor and patch updates come in one pull request for each group.
+- Docs: SQLite only (decision AP-3, 2026-12-14). No move to Postgres. For more than one file, see nquandt/sqliteless.
 
 ## 0.11.0
 
