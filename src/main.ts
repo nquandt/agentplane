@@ -35,6 +35,7 @@
  *   AGENTPLANE_RUN_INACTIVITY_SECONDS  no Sand activity for this long: stop the turn and resume (default 300)
  *   AGENTPLANE_RUN_RETENTION_DAYS  days a run is kept after its end (expiresAt; default and least 7)
  *   AGENTPLANE_RUN_SANDBOX_CLEANUP  at a run's end: `delete` its Sand sandbox (default) or `keep` it (debugging)
+ *   AGENTPLANE_SAND_WEB_URL    Sand's web app: a run's view links its session (<url>/s/<session ID>). Optional.
  *   AGENTPLANE_WEB_DIR         the built web app (default <repo>/web/dist)
  *   AGENTPLANE_SWITCHBOARD_URL Switchboard, to wake and keep alive with Sand (src/wake.ts). Optional.
  *   AGENTPLANE_WAKE=off        no pings to Sand and Switchboard
@@ -244,6 +245,7 @@ async function serve(): Promise<number> {
       inactivitySeconds: inactivity,
       retentionDays: retention,
       sandboxCleanup: cleanup,
+      ...(env.AGENTPLANE_SAND_WEB_URL ? { sandWebUrl: env.AGENTPLANE_SAND_WEB_URL } : {}),
     };
     if (callers) console.error(`agentplane: run webhooks for ${callers.size} callers`);
   } else {

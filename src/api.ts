@@ -13,11 +13,13 @@
  * - `GET /v1/rooms`, `GET|POST /v1/rooms/{team}/threads`
  * - `GET /v1/conversations[?agent=]`, `GET /v1/conversations/{id}`
  * - `GET|POST /v1/conversations/{id}/messages` (`?after=&wait=`: a long poll of at most 25 s)
+ * - `GET /v1/conversations/{id}/questions`, `POST /v1/conversations/{id}/questions/{question}`: the agent's open
+ *   questions (Sand E6, route `parent`) and the answer of a person who may write
  * - Phase 1: `POST /v1/agents/{id}/conversations`, `POST /v1/conversations/{id}/inputs`, `GET .../events`
  *
  * Typed runs (docs/runs.md; problem+json errors), for people and services (`AgentPlane.Invoke`):
  * - `POST /v1/runs`, `GET /v1/runs/{id}` (`?wait=` at most 25 s), `POST /v1/runs/{id}/cancel`,
- *   `GET /v1/runs/{id}/artifacts/{name}`, `GET /v1/agents/{id}/personas/{persona}`, `GET /v1/openapi.json` (no sign-in)
+ *   `GET /v1/runs/{id}/artifacts/{name}`, `GET /v1/agents/{id}/personas/{persona}`, `GET /v1/openapi.json` (sign-in optional)
  *
  * Other GET paths: the web app (`web.ts`), when it is configured.
  *
@@ -30,7 +32,7 @@ import { createRunsApi, FEATURES as RUN_FEATURES, loadedRun, problem, runPersona
 import { handleRunTools } from "./runs/tools.ts";
 import { Webhooks, type WebhookCaller, type WebhookTokenSource } from "./runs/webhooks.ts";
 import { RunEngine, type SandboxCleanupMode } from "./runs/engine.ts";
-import { openApiDocument } from "./runs/openapi.ts";
+import { openApiDocument, type OpenApiPersona } from "./runs/openapi.ts";
 import type { RunStore } from "./runs/store.ts";
 import { z } from "zod";
 import { canInvoke, canMaintain, canRead, canWrite, type Decision } from "./access.ts";
@@ -41,7 +43,7 @@ import { mentionsAgent, threadPrompt, type ContextMessage } from "./mention.ts";
 import type { Registry } from "./registry/load.ts";
 import { effectivePersona, instructionsKey, mcpServers, threadInstructions, toolPattern } from "./registry/instructions.ts";
 import type { AgentDefinition, Principals } from "./registry/schema.ts";
-import { SandError, userItemId, type SandClient, type SandTranscript } from "./sand.ts";
+import { SandError, userItemId, type SandClient, type SandFormField, type SandQuestion, type SandRequest, type SandTranscript } from "./sand.ts";
 import type { Conversation, ConversationKind, ConversationStore, ThreadMessage } from "./store.ts";
 import { securityHeaders } from "./web.ts";
 
@@ -55,7 +57,7 @@ export interface DevPerson {
 /** The version of the chat API (docs/api.md). A breaking change of the API increments it. */
 export const API_VERSION = 1;
 /** What this version needs from the other products (README, "Compatibility"). */
-export const REQUIRES = { sand: { version: ">=0.23.0", api: 1 } } as const;
+export const REQUIRES = { sand: { version: ">=0.23.0", api: 1, questions: ">=0.33.0" } } as const;
 
 /** `GET /config.json`: how the web app signs in. */
 export type ClientConfig =
@@ -110,6 +112,8 @@ export interface ApiOptions {
     inactivitySeconds?: number;
     /** Days a run is kept after its end (`expiresAt`), at least 7. */
     retentionDays?: number;
+    /** Sand's web app, for the link to a run's session (`AGENTPLANE_SAND_WEB_URL`). Not set: the view gives no URL. */
+    sandWebUrl?: string;
     /** At a run's end: delete its Sand sandbox (default), or keep it (`AGENTPLANE_RUN_SANDBOX_CLEANUP=keep`). */
     sandboxCleanup?: SandboxCleanupMode;
     /** Where a failed sandbox delete is logged (default `console.error`; tests inject one). */
@@ -177,6 +181,47 @@ const ThreadBody = z
 const MessageBody = z.object({ content: Content, clientRequestId: RequestId }).strict();
 const MemberBody = z.object({ principal: z.string() }).strict();
 const InterruptBody = z.object({ clientRequestId: RequestId.optional() }).strict();
+const AnswerValue = z.union([z.string().max(10_000), z.array(z.string().max(10_000)).max(100)]);
+const AnswerBody = z
+  .object({
+    clientRequestId: RequestId,
+    /** One value list for each question of the request, in order. */
+    values: z.array(z.array(z.string().max(10_000)).max(100)).max(50).optional(),
+    /** By question ID (or number, from 1), or by form field name. */
+    fields: z.record(z.string().max(200), AnswerValue).optional(),
+  })
+  .strict()
+  .refine((input) => input.values !== undefined || input.fields !== undefined, { message: "give values or fields" });
+
+/** The agent's question as a conversation shows it (docs/api.md, `Question`). No raw HTML of a form. */
+export interface QuestionView {
+  id: string;
+  /** The Sand prompt of the turn that asks. */
+  turn: string | null;
+  kind: "question" | "choice";
+  title: string;
+  options: string[];
+  /** True: a value that is not an option is valid (free text). */
+  allowOther: boolean;
+  questions: SandQuestion[];
+  form: { fields: SandFormField[] } | null;
+  createdAt: string;
+}
+
+function questionView(request: SandRequest): QuestionView {
+  const asked = request.request;
+  return {
+    id: request.id,
+    turn: request.promptId,
+    kind: asked.kind as QuestionView["kind"],
+    title: asked.title,
+    options: asked.options ?? [],
+    allowOther: asked.allowOther === true,
+    questions: asked.questions ?? [],
+    form: asked.form ? { fields: asked.form.fields } : null,
+    createdAt: request.createdAt,
+  };
+}
 
 async function body<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
   let data: unknown;
@@ -253,6 +298,9 @@ function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller,
       })),
       // An agent with no persona: the instructions of its sessions.
       instructions: agent.personas.length === 0 ? instructions() : null,
+      // The run personas (docs/runs.md): the web app's test form reads each one's schemas from
+      // `GET /v1/agents/{id}/personas/{persona}`.
+      runPersonas: runPersonaViews(agent).map(({ id, description }, index) => ({ id, description, default: index === 0 })),
       grants: agent.grants.map((grant) => ({ upstream: grant.upstream, maxTier: grant.maxTier, note: grant.note ?? null, tools: toolPattern(grant.upstream) })),
       mcp: servers ? { servers } : null,
       environments: Object.entries(agent.environments).map(([name, environment]) => ({
@@ -263,6 +311,23 @@ function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller,
     },
     access: { invoke: decisionView(invoke), maintain: decisionView(maintain), readInstructions },
   };
+}
+
+/**
+ * The run personas of the OpenAPI document (A5): those of the agents that the caller may invoke (as `GET /v1/agents`),
+ * with the schemas of the registry of now. A persona whose schemas did not load is not shown.
+ */
+function openApiPersonas(registry: Registry, caller: Caller): OpenApiPersona[] {
+  const personas: OpenApiPersona[] = [];
+  for (const agent of registry.agents.values()) {
+    if (!canInvoke(registry, agent.id, caller).allow) continue;
+    agent.runPersonas.forEach((persona, index) => {
+      const loaded = registry.runs.get(instructionsKey(agent.id, persona.id));
+      if (!loaded) return;
+      personas.push({ agent: agent.id, persona: persona.id, description: persona.description, default: index === 0, input: loaded.input, output: loaded.output });
+    });
+  }
+  return personas;
 }
 
 function decisionView(decision: Decision) {
@@ -465,8 +530,9 @@ export function createApi(options: ApiOptions): Api {
       switchboardProfile: persona?.switchboardProfile,
       instructions,
       ...(servers ? { mcp: { servers } } : {}),
-      // No answer path for the agent's questions yet: the agent asks in its answer, and the person replies.
-      questions: { route: "off" },
+      // Agent Plane is the parent of the agent's questions: it shows them in the conversation and sends the answer of a
+      // person who may write (`/questions`). A run sends "off".
+      questions: { route: "parent" },
       clientRequestId: requestId,
     });
     let conversation: Conversation;
@@ -637,8 +703,59 @@ export function createApi(options: ApiOptions): Api {
     return { interrupted: true, promptId: running.id };
   }
 
+  /**
+   * The agent's open questions while a prompt is open (Sand E2 and E6). Only `question` and `choice`: a chat session
+   * has Sand's approval mode `auto`, so no permission request comes. A Sand before 0.33.0 has no list (404), and a
+   * failed read gives no questions this time: the next read tries again.
+   */
+  async function openQuestions(conversation: Conversation, agent: AgentDefinition, caller: Caller, page: SandTranscript): Promise<QuestionView[]> {
+    if (page.open.length === 0) return [];
+    const { sand } = conversations();
+    try {
+      const requests = await sand.requests({ identity: sandIdentity(agent, conversation.environment), sessionId: conversation.sandSessionId, status: "open", actor: caller.principal });
+      return requests.filter((entry) => entry.status === "open" && (entry.request.kind === "question" || entry.request.kind === "choice")).map(questionView);
+    } catch (cause) {
+      if (cause instanceof SandError) return [];
+      throw cause;
+    }
+  }
+
+  /**
+   * Answer the agent's open question (docs/api.md, "Questions of the agent"): the people who can write, as for a
+   * message. Agent Plane is the parent of the session and sends the answer as the agent host, with the person as the
+   * actor. Sand checks the answer.
+   */
+  async function answer(registry: Registry, caller: Caller, conversation: Conversation, agent: AgentDefinition, questionId: string, request: Request) {
+    const { sand } = conversations();
+    const write = canWrite(registry, conversation, caller);
+    if (!write.allow) refuse(write);
+    const input = await body(request, AnswerBody);
+    let result: { delivered: boolean; parked: boolean };
+    try {
+      result = await sand.answerRequest({
+        identity: sandIdentity(agent, conversation.environment),
+        sessionId: conversation.sandSessionId,
+        requestId: questionId,
+        actor: caller.principal,
+        actorName: caller.name,
+        resolution: { type: "answer", values: input.values ?? [], ...(input.fields ? { fields: input.fields } : {}) },
+        clientRequestId: await sandRequestId(`${conversation.id}\nanswer\n${questionId}\n${caller.principal}`, input.clientRequestId),
+      });
+    } catch (cause) {
+      if (cause instanceof SandError && cause.status === 400 && cause.code === "invalid_answer") {
+        throw new HttpError(400, "invalid_answer", `${cause.message}. Change the answer and send it again.`);
+      }
+      if (cause instanceof SandError && (cause.status === 409 || cause.status === 404)) {
+        throw new HttpError(409, "not_open", "the question is not open any more: another person answered it, the agent canceled it, or the turn ended. Read the conversation again.");
+      }
+      throw cause;
+    }
+    notify(conversation.id);
+    return { answered: questionId, delivered: result.delivered, parked: result.parked };
+  }
+
   /** Wait for a change: a message that this process sends, or Sand's turn. */
-  async function waitChange(conversation: Conversation, agent: AgentDefinition, caller: Caller, open: SandTranscript["open"], ms: number, signal: AbortSignal) {
+  async function waitChange(conversation: Conversation, agent: AgentDefinition, caller: Caller, open: SandTranscript["open"], ms: number, signal: AbortSignal, untilInput: boolean) {
     const { sand } = conversations();
     const stop = new AbortController();
     const both = AbortSignal.any([signal, stop.signal]);
@@ -653,6 +770,7 @@ export function createApi(options: ApiOptions): Api {
             actor: caller.principal,
             promptId: running.id,
             timeoutSeconds: Math.max(1, Math.floor(step / 1000)),
+            untilInput,
             signal: both,
           })
           .catch(() => sleep(step, both))
@@ -679,8 +797,10 @@ export function createApi(options: ApiOptions): Api {
       const receipts = new Map([...inputs].map(([promptId, receipt]) => [promptId, { actor: receipt.actor, createdAt: receipt.createdAt }]));
       const stopped = store.interrupts(conversation.id);
       const lastPromptId = [...inputs.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1)?.sandPromptId ?? null;
-      const turn = turnState(page, stopped, lastPromptId);
-      const state = `${conversationStatus(page)}/${turn.phase}`;
+      const questions = await openQuestions(conversation, agent, caller, page);
+      const turn = turnState(page, stopped, lastPromptId, questions.length > 0);
+      // A new or a closed question also ends the poll.
+      const state = `${conversationStatus(page)}/${turn.phase}/${questions.map((question) => question.id).join(",")}`;
       const changed = known === null ? conversationStatus(page) !== conversation.status : state !== known;
       known = state;
       // A thread: the people's messages are the stored ones (all those with a prompt hide the prompt's item).
@@ -710,9 +830,9 @@ export function createApi(options: ApiOptions): Api {
       const left = until - Date.now();
       if (changed || list.some((message) => message.seq > after) || activity.length > 0 || left <= 0 || request.signal.aborted) {
         const cursor = Math.max(after, page.lastSeq, ...list.map((message) => message.seq));
-        return json({ messages: list, activity, turn, cursor, conversation: view(registry, store.get(conversation.id)!) });
+        return json({ messages: list, activity, turn, questions, cursor, conversation: view(registry, store.get(conversation.id)!) });
       }
-      await waitChange(conversation, agent, caller, page.open, left, request.signal);
+      await waitChange(conversation, agent, caller, page.open, left, request.signal, questions.length === 0);
     }
   }
 
@@ -745,6 +865,15 @@ export function createApi(options: ApiOptions): Api {
     if (parts.length === 4 && action === "interrupt") {
       if (request.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
       return json(await interrupt(registry, caller, conversation, agent, request));
+    }
+    if (action === "questions" && parts.length === 4) {
+      if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "use GET");
+      const page = await transcript(conversation, agent, caller, conversation.sandLastSeq);
+      return json({ questions: await openQuestions(conversation, agent, caller, page) });
+    }
+    if (action === "questions" && parts.length === 5) {
+      if (request.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
+      return json(await answer(registry, caller, conversation, agent, decodeURIComponent(parts[4]!), request));
     }
     if (parts.length === 4 && action === "events") {
       if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "use GET");
@@ -851,6 +980,7 @@ export function createApi(options: ApiOptions): Api {
       webhooks,
       callers: hooks?.callers,
       retentionDays: options.runs.retentionDays,
+      sandWebUrl: options.runs.sandWebUrl,
     });
   }
 
@@ -870,7 +1000,17 @@ export function createApi(options: ApiOptions): Api {
     }
     if (url.pathname === "/v1/openapi.json") {
       if (!get) return error(405, "method_not_allowed", "use GET");
-      return json(openApiDocument(options.version ?? "dev"));
+      // No sign-in: the paths and the shared shapes. A token: also the run personas that the caller may invoke (A5).
+      // A token that is not valid is a 401 (not the smaller document), so that the caller sees why.
+      let reader: Caller;
+      try {
+        reader = await options.authenticate(request);
+      } catch (cause) {
+        if (!(cause instanceof AuthError)) throw cause;
+        if (!request.headers.has("authorization")) return json(openApiDocument(options.version ?? "dev"));
+        return error(401, "unauthenticated", `${cause.message}. Send no token to get the document without the run personas.`);
+      }
+      return json(openApiDocument(options.version ?? "dev", openApiPersonas(options.registry(), reader)));
     }
 
     const runPath = parts[1] === "runs";

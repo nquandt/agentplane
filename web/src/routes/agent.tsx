@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, ChevronRight, CircleCheck, CircleSlash, KeyRound, MessageSquarePlus, Server, SearchX, UserRound, UsersRound, Wrench } from "lucide-react";
+import { ArrowLeft, ChevronRight, CircleCheck, CircleSlash, FlaskConical, KeyRound, MessageSquarePlus, Server, SearchX, UserRound, UsersRound, Wrench } from "lucide-react";
 import { useApp } from "@/components/app-context.tsx";
+import { RunBench } from "@/components/run-form.tsx";
 import { AgentAvatar, Button, Empty, ErrorNote, PersonAvatar, VisibilityBadge, cx } from "@/components/ui.tsx";
 import { ApiError, api } from "@/lib/api.ts";
 import { teamLabel } from "@/lib/format.ts";
@@ -126,6 +127,16 @@ function AgentBody({ answer }: { answer: AgentDetailAnswer }) {
           </ul>
         )}
       </Card>
+
+      {(agent.runPersonas?.length ?? 0) > 0 && (
+        <Card icon={<FlaskConical className="size-4" />} title={`Test a run (${agent.runPersonas!.length} run persona${agent.runPersonas!.length === 1 ? "" : "s"})`}>
+          {canInvoke ? (
+            <RunBench agentId={agent.id} personas={agent.runPersonas!} />
+          ) : (
+            <p className="text-[13px] text-fg-3">Only a person who may invoke the agent can start a run. To get access, ask a sponsor.</p>
+          )}
+        </Card>
+      )}
 
       <Card icon={<Wrench className="size-4" />} title={`Tools (${agent.grants.length} grant${agent.grants.length === 1 ? "" : "s"})`}>
         <Grants agent={agent} />

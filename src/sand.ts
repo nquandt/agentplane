@@ -51,9 +51,9 @@ export interface CreateSessionInput extends SandOwner {
    */
   policy?: SessionPolicy;
   /**
-   * Who answers the agent's questions (Sand E6, docs/elicitation.md section 3.4). Agent Plane sends `off`: the agent
-   * has no `ask` tool, decides, and says its choice in its answer. Not sent, Sand's default for a host is `parent`, and
-   * an open question waits for Agent Plane, which does not answer it yet. A Sand before 0.33.0 ignores the field.
+   * Who answers the agent's questions (Sand E6, docs/elicitation.md section 3.4). A chat or a thread sends `parent`:
+   * Agent Plane is the parent, lists the open requests and sends the answer of a person (`requests`, `answerRequest`).
+   * A run sends `off`: the agent has no `ask` tool, decides, and says its choice. A Sand before 0.33.0 ignores the field.
    */
   questions?: { route: "off" | "parent" };
   clientRequestId: string;
@@ -136,11 +136,82 @@ export interface SandTranscript {
   failureError?: string | null;
   /** Sand's session status, for example "starting", "idle", "running" or "failed". */
   sessionStatus: string;
+  /**
+   * Sand E8a: the session is parked. The agent waits for the answers of its open requests; its sandbox is stopped and
+   * an answer starts it again. Not there: not parked (or a Sand before 0.33.0).
+   */
+  parked?: boolean;
   /** The last seq of the session's log. */
   lastSeq: number;
 }
 
 export type PromptWaitStatus = "running" | "done" | "failed" | "cancelled" | "interrupted";
+
+/** One question of a request (sand `AgentRequest.questions`). */
+export interface SandQuestion {
+  id: string;
+  header?: string;
+  text: string;
+  options: string[];
+  multiSelect: boolean;
+  defaults?: string[];
+  /** True: an empty answer is valid. */
+  optional?: boolean;
+}
+
+/** A field of an HTML form of the agent (sand `FormField`, Sand E5). */
+export interface SandFormField {
+  name: string;
+  label: string;
+  kind: "choice" | "text";
+  multi: boolean;
+  required: boolean;
+  options?: { value: string; label: string }[];
+  other: boolean;
+  multiline: boolean;
+  defaults: string[];
+}
+
+/** What the agent asks (sand `AgentRequest`, docs/elicitation.md section 3.1). */
+export interface SandAgentRequest {
+  id: string;
+  toolCallItemId?: string;
+  kind: "permission" | "question" | "choice" | "plan";
+  title: string;
+  options?: string[];
+  allowOther?: boolean;
+  questions?: SandQuestion[];
+  form?: { html?: string; fields: SandFormField[] };
+}
+
+/** A request of a session (sand `OpenRequest`, `GET /v1/sessions/<id>/requests`). */
+export interface SandRequest {
+  id: string;
+  promptId: string | null;
+  request: SandAgentRequest;
+  status: "open" | "resolved" | "canceled";
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+/** The answer to a question (sand `RequestDecision` of type `answer`). */
+export interface SandAnswer {
+  type: "answer";
+  /** One value list for each question, in order. */
+  values: string[][];
+  /** A form: the values by field name. */
+  fields?: Record<string, string | string[]>;
+}
+
+export interface AnswerRequestInput extends SandOwner {
+  sessionId: string;
+  requestId: string;
+  actor: string;
+  actorName?: string | null;
+  resolution: SandAnswer;
+  /** 8 to 128 characters. A retry with the same ID gets the first result. */
+  clientRequestId: string;
+}
 
 export interface SandClient {
   createSession(input: CreateSessionInput): Promise<SandSessionRef>;
@@ -148,8 +219,21 @@ export interface SandClient {
   sendPrompt(input: SendPromptInput): Promise<{ promptId: string }>;
   /** The transcript after `after`, and the state of the prompts. */
   transcript(input: ReadInput & { after: number }): Promise<SandTranscript>;
-  /** Wait until the prompt ends or the time ends (Sand's long poll, at most 25 s). */
-  waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }>;
+  /**
+   * Wait until the prompt ends or the time ends (Sand's long poll, at most 25 s). `untilInput`: also when the prompt has
+   * an open request (Sand's `until=input`, 0.33.0 and later; an older Sand ignores it).
+   */
+  waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; untilInput?: boolean; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }>;
+  /**
+   * The requests of a session (sand `GET /v1/sessions/<id>/requests`, E2, 0.33.0 and later). `open`: only the open
+   * ones. A Sand before 0.33.0 has no such path (404).
+   */
+  requests(input: ReadInput & { status?: "open" }): Promise<SandRequest[]>;
+  /**
+   * Answer an open request as the parent (sand `POST /v1/sessions/<id>/requests/<request ID>`), with the person as
+   * the actor. Sand checks the answer: `400 invalid_answer` with the reason; `409` when the request is not open.
+   */
+  answerRequest(input: AnswerRequestInput): Promise<{ delivered: boolean; parked: boolean }>;
   /** Phase 1: the log of a session after `after`. */
   events(input: ReadInput & { after: number }): Promise<{ events: SandEvent[]; cursor: number }>;
   /**
@@ -192,6 +276,11 @@ interface FakePrompt extends SandOpenPrompt {
   error?: string;
 }
 
+interface FakeRequest extends SandRequest {
+  resolution: SandAnswer | null;
+  resolvedBy: string | null;
+}
+
 interface FakeSession {
   identity: string;
   /** `agent:<identity>`, or `user:<object ID>` for a session of a person (R-7). */
@@ -215,6 +304,10 @@ interface FakeSession {
   prompts: FakePrompt[];
   receipts: Map<string, string>;
   listeners: Set<() => void>;
+  /** The requests of the agent (questions), oldest first. */
+  requests: FakeRequest[];
+  /** E8a: the prompt whose questions the parked session waits for; null: not parked. */
+  parked: string | null;
 }
 
 export interface FakeSandOptions {
@@ -232,6 +325,77 @@ export interface FakeSandOptions {
   /** True: the turn of this prompt runs until it is interrupted (an agent at long work). */
   hold?: (prompt: FakePromptView) => boolean;
 }
+
+/**
+ * Sand's check of an answer (sand `normalizeRequestAnswer`, src/control/sessions/api.ts, E2): the values as Sand
+ * stores them, or the reason of a `400 invalid_answer`.
+ */
+export function checkAnswer(request: SandAgentRequest, answer: SandAnswer): { answer: SandAnswer } | { reason: string } {
+  if (request.kind === "permission" || request.kind === "plan") return { reason: `"${request.kind}" requests need allow_once, allow_session, or deny` };
+  if (request.form) {
+    const formFields = request.form.fields;
+    const supplied = answer.fields ?? {};
+    const unknown = Object.keys(supplied).find((name) => !formFields.some((field) => field.name === name));
+    if (unknown) return { reason: `"${unknown}" is not a field of this form` };
+    if (answer.values.length !== 0 && answer.values.length !== formFields.length) return { reason: `expected one value list for each of the ${formFields.length} form fields` };
+    const values: string[][] = [];
+    const fields: Record<string, string | string[]> = {};
+    for (let index = 0; index < formFields.length; index++) {
+      const field = formFields[index]!;
+      const incoming = supplied[field.name] ?? (answer.values.length ? answer.values[index] : undefined);
+      const raw = incoming === undefined ? [] : Array.isArray(incoming) ? incoming : [incoming];
+      if (field.kind === "text" && raw.length > 1) return { reason: `field "${field.name}" accepts one text value` };
+      const selected: string[] = [];
+      for (const value of raw) {
+        if (value.trim() === "") continue;
+        if (field.kind === "choice") {
+          const option = (field.options ?? []).find((entry) => entry.value.toLowerCase() === value.toLowerCase() || entry.label.toLowerCase() === value.toLowerCase());
+          if (!option && !field.other) return { reason: `"${value}" is not an option for field "${field.name}"` };
+          selected.push(option?.value ?? value);
+        } else selected.push(value);
+      }
+      if (field.required && selected.length === 0) return { reason: `field "${field.name}" needs an answer` };
+      if (!field.multi && selected.length > 1) return { reason: `field "${field.name}" accepts one value` };
+      values.push(selected);
+      if (selected.length > 0) fields[field.name] = field.multi ? selected : selected[0]!;
+    }
+    return { answer: { type: "answer", values, fields } };
+  }
+  const questions = request.questions ?? [];
+  const count = questions.length || 1;
+  let values = answer.values;
+  if (answer.fields) {
+    const allowed = new Set(questions.flatMap((question, index) => [question.id, String(index + 1)]));
+    if (questions.length === 0) allowed.add("1");
+    const unknown = Object.keys(answer.fields).find((key) => !allowed.has(key));
+    if (unknown) return { reason: `"${unknown}" is not a question ID or number` };
+    if (values.length !== 0 && values.length !== count) return { reason: `expected one value list for each of the ${count} questions` };
+    values = Array.from({ length: count }, (_, index) => {
+      const value = answer.fields![questions[index]?.id ?? String(index + 1)] ?? answer.fields![String(index + 1)];
+      return value === undefined ? [] : Array.isArray(value) ? value : [value];
+    });
+  }
+  if (values.length !== count) return { reason: `expected one value list for each of the ${count} question${count === 1 ? "" : "s"}` };
+  for (let index = 0; index < count; index++) {
+    const given = values[index]!;
+    const question = questions[index];
+    const options = question?.options ?? request.options ?? [];
+    if (question?.optional !== true && !given.some((value) => value.trim() !== "")) return { reason: `question ${index + 1} needs an answer` };
+    if (question?.multiSelect !== true && given.filter((value) => value.trim() !== "").length > 1) return { reason: `question ${index + 1} accepts one value` };
+    for (const value of given) {
+      if (value.trim() !== "" && !options.includes(value) && request.allowOther !== true) return { reason: `"${value}" is not an option for question ${index + 1}` };
+    }
+  }
+  return { answer: { ...answer, values } };
+}
+
+/** The question of the fake agent when a prompt has "ask me" (a local run without Sand). */
+const FAKE_QUESTION: Omit<SandAgentRequest, "id"> = {
+  kind: "question",
+  title: "Which environment do you mean?",
+  questions: [{ id: "environment", header: "Environment", text: "Which environment do you mean?", options: ["dev", "test", "prod"], multiSelect: false }],
+  allowOther: true,
+};
 
 /** What the fake's `answer` and `hold` see of a prompt. */
 export interface FakePromptView {
@@ -357,7 +521,62 @@ export class FakeSand implements SandClient {
     }
     this.changed(session);
     if (this.manual || this.hold?.(this.view(session, prompt))) return;
+    // A local run: "ask me" in the prompt makes the agent ask a question first; the answer ends the turn.
+    if (/\bask me\b/i.test(prompt.content) && session.questions?.route !== "off") {
+      prompt.timer = setTimeout(() => this.openRequest(session, prompt, FAKE_QUESTION), this.delayMs);
+      return;
+    }
     prompt.timer = setTimeout(() => void this.end(session, prompt), this.delayMs);
+  }
+
+  private openRequest(session: FakeSession, prompt: FakePrompt, request: Omit<SandAgentRequest, "id"> & { id?: string }): string {
+    const id = request.id ?? `req-${this.next++}`;
+    session.requests.push({ id, promptId: prompt.id, request: { ...request, id }, status: "open", createdAt: new Date().toISOString(), resolvedAt: null, resolution: null, resolvedBy: null });
+    this.log(session, "request.opened", undefined, { requestId: id });
+    this.changed(session);
+    return id;
+  }
+
+  private processing(sessionId: string): { session: FakeSession; prompt: FakePrompt } {
+    const session = this.sessions.get(sessionId);
+    const prompt = session?.prompts.find((entry) => entry.status === "processing" && !entry.final);
+    if (!session || !prompt) throw new Error(`the fake session "${sessionId}" has no processing prompt`);
+    return { session, prompt };
+  }
+
+  /**
+   * The agent asks (omp's `ask` tool): open a request on the processing prompt. A session with the route `off` has no
+   * `ask` tool (Sand E6): an error. Returns the request ID.
+   */
+  ask(sessionId: string, request: Omit<SandAgentRequest, "id"> & { id?: string }): string {
+    const { session, prompt } = this.processing(sessionId);
+    if (session.questions?.route === "off") throw new Error(`the fake session "${sessionId}" has the question route "off": the agent has no ask tool`);
+    return this.openRequest(session, prompt, request);
+  }
+
+  /** The agent (omp) cancels its open request (sand `request.closed`, outcome `canceled`). */
+  cancelRequest(sessionId: string, requestId: string) {
+    const session = this.sessions.get(sessionId);
+    const request = session?.requests.find((entry) => entry.id === requestId && entry.status === "open");
+    if (!session || !request) throw new Error(`no open request "${requestId}" in the fake session "${sessionId}"`);
+    request.status = "canceled";
+    request.resolvedAt = new Date().toISOString();
+    this.log(session, "request.closed", undefined, { requestId, outcome: "canceled" });
+    this.changed(session);
+  }
+
+  /** Sand E8a: park the session while its processing prompt waits for its open requests (status `paused`). */
+  park(sessionId: string) {
+    const { session, prompt } = this.processing(sessionId);
+    if (!session.requests.some((entry) => entry.promptId === prompt.id && entry.status === "open")) throw new Error("not_waiting: no open request");
+    session.parked = prompt.id;
+    this.log(session, "session.parked", undefined, { promptId: prompt.id });
+    this.changed(session);
+  }
+
+  /** The requests of a session as the fake keeps them, with the answers (for the tests). */
+  requestsOf(sessionId: string): readonly FakeRequest[] {
+    return this.sessions.get(sessionId)?.requests ?? [];
   }
 
   private view(session: FakeSession, prompt: FakePrompt): FakePromptView {
@@ -402,8 +621,20 @@ export class FakeSand implements SandClient {
     return Promise.resolve();
   }
 
+  /** The end of a prompt closes its open requests (canceled) and ends a park. */
+  private closeRequests(session: FakeSession, prompt: FakePrompt) {
+    for (const request of session.requests) {
+      if (request.promptId !== prompt.id || request.status !== "open") continue;
+      request.status = "canceled";
+      request.resolvedAt = new Date().toISOString();
+      this.log(session, "request.closed", undefined, { requestId: request.id, outcome: "canceled" });
+    }
+    if (session.parked === prompt.id) session.parked = null;
+  }
+
   private complete(session: FakeSession, prompt: FakePrompt, text: string | null) {
     if (prompt.final || !this.sessions.has(session.ref.sessionId)) return;
+    this.closeRequests(session, prompt);
     const read = { kind: "tool_call", id: `t_${prompt.id}`, name: "read", detail: { type: "read", path: "README.md" } };
     {
       if (text === null) {
@@ -471,6 +702,7 @@ export class FakeSand implements SandClient {
     if (!prompt) throw new SandError(409, "there is no processing prompt to interrupt without a connected bridge");
     clearTimeout(prompt.timer);
     prompt.final = "canceled";
+    this.closeRequests(session, prompt);
     for (const entry of session.items.values()) {
       const item = entry.item as { kind: string; status?: string };
       if (entry.promptId === prompt.id && item.kind === "tool_call" && item.status === "running") {
@@ -516,6 +748,8 @@ export class FakeSand implements SandClient {
       prompts: [],
       receipts: new Map(),
       listeners: new Set(),
+      requests: [],
+      parked: null,
     };
     this.log(session, "session.created", input.actor, { title: input.title, owner });
     this.sessions.set(ref.sessionId, session);
@@ -555,18 +789,59 @@ export class FakeSand implements SandClient {
       open,
       failedPromptId: last?.final === "failed" ? last.id : null,
       failureError: last?.final === "failed" ? (last.error ?? null) : null,
-      sessionStatus: open.some((prompt) => prompt.status === "processing") ? "running" : "idle",
+      sessionStatus: session.parked ? "paused" : open.some((prompt) => prompt.status === "processing") ? "running" : "idle",
+      ...(session.parked ? { parked: true } : {}),
       lastSeq: session.events.length,
     };
   }
 
-  async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
+  async requests(input: ReadInput & { status?: "open" }): Promise<SandRequest[]> {
+    const session = this.session(input, input.sessionId);
+    return session.requests
+      .filter((entry) => !input.status || entry.status === input.status)
+      .map(({ id, promptId, request, status, createdAt, resolvedAt }) => ({ id, promptId, request: structuredClone(request), status, createdAt, resolvedAt }));
+  }
+
+  /** The answers that Sand got, by `clientRequestId` (a retry gets the first result). */
+  private readonly answerReceipts = new Map<string, { delivered: boolean; parked: boolean }>();
+
+  async answerRequest(input: AnswerRequestInput): Promise<{ delivered: boolean; parked: boolean }> {
+    this.checkActor(input.actor);
+    const session = this.session(input, input.sessionId);
+    const receipt = this.answerReceipts.get(`${input.sessionId}/${input.clientRequestId}`);
+    if (receipt) return receipt;
+    const request = session.requests.find((entry) => entry.id === input.requestId && entry.status === "open");
+    if (!request) throw new SandError(409, "the request is not open", "conflict");
+    const checked = checkAnswer(request.request, input.resolution);
+    if ("reason" in checked) throw new SandError(400, checked.reason, "invalid_answer");
+    request.status = "resolved";
+    request.resolution = checked.answer;
+    request.resolvedBy = input.actor;
+    request.resolvedAt = new Date().toISOString();
+    this.log(session, "request.resolved", input.actor, { requestId: request.id });
+    // E8a: the last answer of a park starts the session again.
+    const parked = session.parked !== null;
+    if (parked && !session.requests.some((entry) => entry.promptId === session.parked && entry.status === "open")) session.parked = null;
+    const result = { delivered: !parked, parked };
+    this.answerReceipts.set(`${input.sessionId}/${input.clientRequestId}`, result);
+    this.changed(session);
+    // A local run (not manual): the agent goes on with the answer and ends its turn.
+    const prompt = session.prompts.find((entry) => entry.id === request.promptId && !entry.final);
+    if (!this.manual && prompt && !session.requests.some((entry) => entry.promptId === prompt.id && entry.status === "open")) {
+      const chosen = checked.answer.values.flat().join(", ");
+      prompt.timer = setTimeout(() => void this.end(session, prompt, `Thank you. I go on with **${chosen}**.`), this.delayMs);
+    }
+    return result;
+  }
+
+  async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; untilInput?: boolean; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
     const session = this.session(input, input.sessionId);
     const prompt = session.prompts.find((entry) => entry.id === input.promptId);
     if (!prompt) throw new SandError(404, "no such prompt");
     const status = (): PromptWaitStatus =>
       prompt.final === "completed" ? "done" : prompt.final === "failed" ? "failed" : prompt.final === "canceled" ? "interrupted" : "running";
-    if (prompt.final || input.timeoutSeconds <= 0) return { status: status() };
+    const input_ = () => !!input.untilInput && session.requests.some((entry) => entry.promptId === prompt.id && entry.status === "open");
+    if (prompt.final || input_() || input.timeoutSeconds <= 0) return { status: status() };
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);
@@ -575,7 +850,7 @@ export class FakeSand implements SandClient {
         resolve();
       };
       const check = () => {
-        if (prompt.final) done();
+        if (prompt.final || input_()) done();
       };
       const timer = setTimeout(done, Math.min(input.timeoutSeconds, 25) * 1000);
       session.listeners.add(check);
@@ -636,7 +911,7 @@ interface SandSessionAnswer {
 }
 
 interface SandSnapshot {
-  session: { status: string; lastSeq: number };
+  session: { status: string; lastSeq: number; parked?: { at: string; promptId: string } | null };
   queue?: { id: string; author: string; content: string; status: string; createdAt: string }[];
   failure?: { promptId: string; error?: string } | null;
   lastSeq?: number;
@@ -748,6 +1023,7 @@ export class HttpSandClient implements SandClient {
       failedPromptId: snapshot.failure?.promptId ?? null,
       failureError: snapshot.failure?.error ?? null,
       sessionStatus: snapshot.session.status,
+      ...(snapshot.session.parked ? { parked: true } : {}),
       lastSeq,
     };
   }
@@ -775,16 +1051,29 @@ export class HttpSandClient implements SandClient {
     return { items: sortItems(byId), complete: null };
   }
 
-  async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
+  async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; untilInput?: boolean; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
     const seconds = Math.max(0, Math.min(25, Math.floor(input.timeoutSeconds)));
     const answer = await this.call<{ status: PromptWaitStatus }>(
       "GET",
-      this.sessionPath(input.sessionId, `/prompts/${encodeURIComponent(input.promptId)}/wait?timeout=${seconds}`),
+      this.sessionPath(input.sessionId, `/prompts/${encodeURIComponent(input.promptId)}/wait?timeout=${seconds}${input.untilInput ? "&until=input" : ""}`),
       input,
       undefined,
       { timeoutMs: (seconds + 10) * 1000, signal: input.signal },
     );
     return { status: answer.status };
+  }
+
+  async requests(input: ReadInput & { status?: "open" }): Promise<SandRequest[]> {
+    const answer = await this.call<{ requests?: SandRequest[] }>("GET", this.sessionPath(input.sessionId, `/requests${input.status ? `?status=${input.status}` : ""}`), input);
+    return answer?.requests ?? [];
+  }
+
+  async answerRequest(input: AnswerRequestInput): Promise<{ delivered: boolean; parked: boolean }> {
+    const answer = await this.call<{ delivered?: boolean; parked?: boolean }>("POST", this.sessionPath(input.sessionId, `/requests/${encodeURIComponent(input.requestId)}`), input, {
+      clientRequestId: input.clientRequestId,
+      resolution: input.resolution,
+    });
+    return { delivered: answer?.delivered === true, parked: answer?.parked === true };
   }
 
   async interrupt(input: InterruptInput): Promise<{ interrupted: true }> {

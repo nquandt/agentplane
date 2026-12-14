@@ -240,6 +240,6 @@ describe("version", () => {
     const versioned = createApi({ registry: () => registry, authenticate: devAuthenticator(), version: "v9.9.9" });
     const response = await versioned(new Request("http://local/v1/version"));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ version: "v9.9.9", api: 1, requires: { sand: { version: ">=0.23.0", api: 1 } } });
+    expect(await response.json()).toEqual({ version: "v9.9.9", api: 1, requires: { sand: { version: ">=0.23.0", api: 1, questions: ">=0.33.0" } } });
   });
 });

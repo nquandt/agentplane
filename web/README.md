@@ -15,6 +15,10 @@ The contract with the server is [docs/api.md](../docs/api.md). The app uses only
 - **Agents**: the directory of all agents. Each agent shows "Can invoke" or "No access", with the reason. An agent's
   page (`/agents/<id>`) shows its sponsors, maintainers and invokers, its personas and their instructions, its grants
   and gateway tool patterns, and its environments; start a chat there, with a persona.
+- **Test a run**: on an agent's page, a form for each run persona, made from its input schema (JSON editor for other
+  shapes, and on request). It starts a real run with `POST /v1/runs`, shows the state until the end, checks the output
+  against the output schema, and shows the error with a next step, the usage and the Sand session. A running run can
+  be cancelled. docs/runs.md, "The test form".
 - A "working" indicator while the agent works on a turn, and Markdown in the agent messages.
 - Copy buttons: each message copies its Markdown as written; each code block copies its code (no language label).
 - Light and dark theme (from the system setting). The layout also works on a phone.
@@ -68,8 +72,9 @@ On start, the app reads `/config.json`.
 | `bun run dev` | The Vite dev server, with a proxy to the API. |
 | `bun run build` | Type check, then build the app to `web/dist` (base `/`). |
 | `bun run typecheck` | Type check only. |
-| `bun test` | The tests of `src/` (the copy helper and the code blocks of a message). |
-| `bun run mock` | The mock server. `PORT` changes the port (default 8080). `MOCK_REPLY_MS` changes the answer time. |
+| `bun test` | The tests of `src/` (the copy helper, the code blocks of a message, and the run test form: the form of a schema, the JSON fallback, the request body, the output check, the run's state). |
+| `bun run mock` | The mock server. `PORT` changes the port (default 8080). `MOCK_REPLY_MS` changes the answer time (also of a run). `MOCK_SAND_WEB_URL` gives runs a Sand link. A run input with the word "fail" fails. |
+| `bun run e2e` | A Playwright test of the run test form against a running server (mock or real, with a build). `BASE_URL` changes the address. Not in CI (no browser there). |
 | `bun run shots` | Screenshots with Playwright into `web/shots`. Start the mock server with a build first. `BASE_URL` changes the address. |
 
 ## Files
@@ -80,7 +85,11 @@ On start, the app reads `/config.json`.
 | `src/lib/api.ts` | The API client. |
 | `src/lib/auth.ts` | `/config.json`, the dev person and the Entra sign-in. |
 | `src/components/conversation.tsx` | A chat or a thread: the messages, the long poll and the compose box; the turn's status ("Starting the sandbox…", working, failed with Sand's error, stopped) and the Stop button. |
+| `src/components/run-form.tsx` | The run test form of an agent's page: the persona tabs, the fields or the JSON editor, the refusal, and the run's state with polling and Cancel. |
+| `src/lib/run-form.ts` | The form of an input schema, the input and the request body, the output check, the next steps of errors. |
+| `src/lib/json-schema.ts` | A copy of the value check of `src/runs/json-schema.ts` (the web app is its own package); `test/web-json-schema.test.ts` at the root checks that both give the same problems. |
 | `src/components/activity.tsx` | The agent's work in a turn: "Used N tools", and the list of tool calls with status, duration, arguments and result or error. |
 | `src/routes/` | The Chat, Rooms and Agents pages. |
 | `scripts/mock-server.ts` | The mock server. |
 | `scripts/screenshots.mjs` | The screenshot script. |
+| `scripts/e2e-run-form.mjs` | The Playwright test of the run test form. |

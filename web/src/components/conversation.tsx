@@ -5,12 +5,13 @@ import { ApiError, api, newRequestId } from "@/lib/api.ts";
 import { dayLabel, messageTime, teamLabel } from "@/lib/format.ts";
 import { personName, refreshLists, rememberPeople, useIdentity, whenVisible } from "@/lib/hooks.ts";
 import { Markdown } from "@/lib/markdown.tsx";
-import type { Activity, Conversation, Message, Turn } from "@/lib/types.ts";
+import type { Activity, Conversation, Message, Question, Turn } from "@/lib/types.ts";
 import { ActivityRow } from "./activity.tsx";
 import { CopyButton } from "./copy-button.tsx";
 import { useApp } from "./app-context.tsx";
 import { Composer } from "./composer.tsx";
 import { MembersDialog } from "./members-dialog.tsx";
+import { QuestionCard } from "./question-card.tsx";
 import { AgentAvatar, Empty, PersonAvatar, VisibilityBadge, cx } from "./ui.tsx";
 
 interface Pending {
@@ -30,6 +31,8 @@ function useConversation(id: string) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [turn, setTurn] = useState<Turn | null>(null);
+  // The agent's open questions: each page has all of them.
+  const [questions, setQuestions] = useState<Question[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -61,6 +64,7 @@ function useConversation(id: string) {
     setMessages([]);
     setActivity([]);
     setTurn(null);
+    setQuestions([]);
     setLoaded(false);
     setMissing(false);
     cursorRef.current = 0;
@@ -80,6 +84,7 @@ function useConversation(id: string) {
           merge(page.messages);
           mergeActivity(page.activity);
           if (page.turn) setTurn(page.turn);
+          setQuestions(page.questions ?? []);
           // New messages or a new turn state: the list panes show the activity and the status too.
           if (wait > 0 && (page.messages.length > 0 || page.conversation.status !== lastStatus)) refreshLists();
           lastStatus = page.conversation.status;
@@ -104,13 +109,13 @@ function useConversation(id: string) {
     return () => abort.abort();
   }, [id, merge, mergeActivity]);
 
-  return { conversation, setConversation, messages, activity, turn, merge, loaded, missing, offline, cursorRef };
+  return { conversation, setConversation, messages, activity, turn, questions, setQuestions, merge, loaded, missing, offline, cursorRef };
 }
 
 export function ConversationView({ id, back }: { id: string; back?: { to: string; params?: Record<string, string>; label: string } }) {
   const me = useIdentity();
   const { agentName } = useApp();
-  const { conversation, setConversation, messages, activity, turn, merge, loaded, missing, offline, cursorRef } = useConversation(id);
+  const { conversation, setConversation, messages, activity, turn, questions, setQuestions, merge, loaded, missing, offline, cursorRef } = useConversation(id);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
@@ -161,6 +166,8 @@ export function ConversationView({ id, back }: { id: string; back?: { to: string
   const working = conversation?.status === "working";
   // "starting": Sand's sandbox starts, or the prompt waits in the queue.
   const starting = working && turn?.phase === "starting";
+  // "input": the agent asked a question and waits for the answer.
+  const waiting = working && turn?.phase === "input" && questions.length > 0;
   const rows = useMemo(() => groupRows(messages, activity), [messages, activity]);
 
   useLayoutEffect(() => {
@@ -210,7 +217,7 @@ export function ConversationView({ id, back }: { id: string; back?: { to: string
                   {conversation.kind === "thread" ? `@${agentDisplay}` : agentDisplay}
                 </Link>
                 {conversation.persona && <span className="text-fg-3">· {conversation.persona}</span>}
-                {working && <span className="ml-1 text-accent-text" data-testid="turn-phase">· {starting ? "starting the sandbox…" : "working…"}</span>}
+                {working && <span className="ml-1 text-accent-text" data-testid="turn-phase">· {waiting ? "waiting for your answer" : starting ? "starting the sandbox…" : "working…"}</span>}
               </div>
             </div>
             {isChat ? (
@@ -268,8 +275,23 @@ export function ConversationView({ id, back }: { id: string; back?: { to: string
           {visiblePending.map((p) => (
             <MyBubble key={p.clientRequestId} text={p.text} at={p.at} first status={p.failed ? "failed" : "sending"} error={p.failed} onRetry={() => void send(p.text, p)} />
           ))}
+          {conversation &&
+            working &&
+            questions.map((question) => (
+              <QuestionCard
+                key={question.id}
+                conversationId={conversation.id}
+                question={question}
+                agentId={conversation.agentId}
+                agentDisplay={agentDisplay}
+                canAnswer={canStop}
+                parked={turn?.parked === true}
+                // The poll brings the next state; until then the card is gone.
+                onAnswered={(questionId) => setQuestions((list) => list.filter((entry) => entry.id !== questionId))}
+              />
+            ))}
           {conversation && working && (
-            <Typing agentId={conversation.agentId} name={agentDisplay} starting={starting} onStop={canStop ? () => void stop() : undefined} stopping={stopping} error={stopError} />
+            <Typing agentId={conversation.agentId} name={agentDisplay} starting={starting} waiting={waiting} onStop={canStop ? () => void stop() : undefined} stopping={stopping} error={stopError} />
           )}
           {conversation?.status === "failed" && (
             <div className="mx-auto mt-3 flex max-w-[85%] flex-col gap-1 rounded-md bg-danger-soft px-3 py-1.5 text-[12px] text-danger" data-testid="turn-failed">
@@ -443,13 +465,13 @@ function MyBubble({ text, at, first, status, error, onRetry }: { text: string; a
   );
 }
 
-function Typing({ agentId, name, starting, onStop, stopping, error }: { agentId: string; name: string; starting: boolean; onStop?: () => void; stopping: boolean; error: string | null }) {
+function Typing({ agentId, name, starting, waiting, onStop, stopping, error }: { agentId: string; name: string; starting: boolean; waiting: boolean; onStop?: () => void; stopping: boolean; error: string | null }) {
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2.5" data-testid="working">
       <AgentAvatar name={name} id={agentId} />
       <div className="flex items-center gap-2 rounded-lg bg-theirs px-3.5 py-2.5 text-[12px] text-fg-2 shadow-card">
-        <span className="dots text-accent"><i /><i /><i /></span>
-        {starting ? "Starting the sandbox…" : `${name} is working…`}
+        {!waiting && <span className="dots text-accent"><i /><i /><i /></span>}
+        {waiting ? `${name} is waiting for your answer.` : starting ? "Starting the sandbox…" : `${name} is working…`}
       </div>
       {onStop && (
         <button

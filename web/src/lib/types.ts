@@ -40,12 +40,39 @@ export interface Message {
   turn?: string;
 }
 
-/** The state of the agent's turn (docs/api.md, `Turn`). */
+/** The state of the agent's turn (docs/api.md, `Turn`). `input`: the agent waits for the answer to its question. */
 export interface Turn {
-  phase: "idle" | "starting" | "working" | "failed" | "stopped";
+  phase: "idle" | "starting" | "working" | "input" | "failed" | "stopped";
   promptId: string | null;
   error: string | null;
   stoppedBy: Principal | null;
+  /** `input`: the agent's sandbox is stopped while it waits; the answer starts it again. */
+  parked?: true;
+}
+
+/** An open question of the agent (docs/api.md, `Question`). */
+export interface Question {
+  id: string;
+  turn: string | null;
+  kind: "question" | "choice";
+  title: string;
+  options: string[];
+  allowOther: boolean;
+  questions: { id: string; header?: string; text: string; options: string[]; multiSelect: boolean; defaults?: string[]; optional?: boolean }[];
+  form: {
+    fields: {
+      name: string;
+      label: string;
+      kind: "choice" | "text";
+      multi: boolean;
+      required: boolean;
+      options?: { value: string; label: string }[];
+      other: boolean;
+      multiline: boolean;
+      defaults: string[];
+    }[];
+  } | null;
+  createdAt: string;
 }
 
 /** The agent's work in a turn (docs/api.md, `Activity`): a tool call, a sub-agent, a background job or a notice. */
@@ -115,6 +142,8 @@ export interface AgentDetail {
   maintainers: PrincipalList;
   invoke: PrincipalList;
   personas: { id: string; description: string; default: boolean; instructions: string | null }[];
+  /** The run personas (docs/runs.md). Not there: a server before the test form. */
+  runPersonas?: { id: string; description: string; default: boolean }[];
   instructions: string | null;
   grants: { upstream: string; maxTier: "read" | "write" | "destructive"; note: string | null; tools: string }[];
   mcp: { servers: Record<string, { gateway: string; tools: string[] }> } | null;
@@ -150,4 +179,52 @@ export interface AppConfig {
   clientId?: string;
   scope?: string;
   devPeople?: DevPerson[];
+}
+
+/** `GET /v1/agents/{id}/personas/{persona}` of a run persona (docs/runs.md). */
+export interface RunPersonaDetail {
+  agent: string;
+  id: string;
+  kind: "run";
+  description: string;
+  default: boolean;
+  inputSchema: Record<string, unknown> | null;
+  outputSchema: Record<string, unknown> | null;
+  limits: { timeoutSeconds: number; maxTurns?: number; hints?: number };
+  model: string | null;
+}
+
+export type RunStatus = "queued" | "running" | "resuming" | "succeeded" | "failed" | "cancelled" | "timed_out";
+
+/** A run as the run API gives it (docs/runs.md, "The run"). Only the fields that the web app shows. */
+export interface RunView {
+  id: string;
+  agent: string;
+  persona: string;
+  status: RunStatus;
+  identity: { mode: "service" } | { mode: "on-behalf-of"; subject: string };
+  input: unknown;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  deadlineAt: string;
+  resumes: number;
+  outputs: Record<string, unknown>;
+  missing: string[];
+  invalid: { field: string; problems: string[] }[];
+  result: { output: unknown; text?: string } | null;
+  error: { code: string; message: string; retryable: boolean } | null;
+  /** The Sand session of the run; `url` when the deployment knows Sand's web app. */
+  session?: { id: string; url: string | null } | null;
+  /** Token use, when the server gives it (this version does not). */
+  usage?: Record<string, number>;
+}
+
+/** An error of the run API (RFC 9457 problem+json). */
+export interface RunProblemBody {
+  status: number;
+  code: string;
+  title?: string;
+  detail?: string;
+  errors?: string[];
 }

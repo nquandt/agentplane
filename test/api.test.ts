@@ -76,6 +76,15 @@ describe("api", () => {
     expect(body.agent.mcp).toBeNull();
   });
 
+  test("the page of an agent lists its run personas, for the web app's test form", async () => {
+    const footing = await get("/v1/agents/footing", [LAB_MAINTAINERS]);
+    expect(footing.body.agent.runPersonas).toEqual([
+      { id: "reader", description: expect.any(String), default: true },
+      { id: "author", description: expect.any(String), default: false },
+    ]);
+    expect((await get("/v1/agents/lab", [LAB_TEAM])).body.agent.runPersonas).toEqual([]);
+  });
+
   test("access explains the decisions", async () => {
     const { body } = await get("/v1/agents/lab/access", [LAB_TEAM]);
     expect(body.invoke).toEqual({ allow: true });

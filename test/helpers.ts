@@ -33,6 +33,14 @@ export const POOLS = `pools:
   - { id: shared, owner: { kind: platform, id: platform }, hostsAgents: true }
 `;
 
+/**
+ * The Entra agent ID of a test agent: one for each agent ID (`agentplane check` refuses one identity for two agents).
+ * The ID of the agent "x" is 00000000-0000-0000-0000-000000000078 (the hex of its characters).
+ */
+export function entraAgentIdOf(id: string): string {
+  return `00000000-0000-0000-0000-${Buffer.from(id).toString("hex").slice(-12).padStart(12, "0")}`;
+}
+
 export function agentYaml(id: string, extra = ""): string {
   return `id: ${id}
 displayName: ${id}
@@ -41,7 +49,7 @@ team: ${id}
 sponsors: ["00000000-0000-0000-0000-00000000a001"]
 invoke: { groups: ["00000000-0000-0000-0000-00000000b002"] }
 environments:
-  dev: { entraAgentId: "00000000-0000-0000-0000-00000000c001", pools: [shared] }
+  dev: { entraAgentId: "${entraAgentIdOf(id)}", pools: [shared] }
 ${extra}`;
 }
 

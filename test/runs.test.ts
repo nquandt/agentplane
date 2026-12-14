@@ -170,6 +170,20 @@ describe("POST /v1/runs", () => {
     expect(session.prompts[0]!.content).toContain('"repoUrl": "https://github.com/acme/widgets"');
   });
 
+  test("the run view names its Sand session, with a link to Sand's web app when it is configured", async () => {
+    const { body } = await start({ agent: "footing", input: INPUT });
+    expect(body.session).toEqual({ id: sessionOf("run_1"), url: null });
+    setup();
+    api = createApi({
+      registry: () => registry,
+      authenticate: devAuthenticator(),
+      conversations: { store: new ConversationStore(), sand, environment: "dev" },
+      runs: { store: runs, now: () => clock, newId: () => `run_${++ids}`, sandWebUrl: "https://sand.example.com/" },
+    });
+    const linked = await start({ agent: "footing", input: INPUT });
+    expect(linked.body.session).toEqual({ id: sessionOf("run_1"), url: `https://sand.example.com/s/${sessionOf("run_1")}` });
+  });
+
   test("the author persona gets only its granted MCP tools", async () => {
     await start({ agent: "footing", persona: "author", input: { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets" } });
     expect(fakeSession("run_1").mcp).toEqual({ servers: { default: { gateway: "default", tools: ["github__*"] } } });
