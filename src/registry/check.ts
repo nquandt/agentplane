@@ -18,6 +18,28 @@ export function checkRegistry(registry: Registry): Problem[] {
     }
   }
 
+  // One identity belongs to one agent (ADR 0006: an agent is a thing with an identity; ADR 0007: Agent Plane binds
+  // each agent to its identities). Sand lets one host own an identity, and the owner of the work is agent:<identity>:
+  // two agents with one identity share their sessions, tokens and grants. `agentplane agent new` refuses it too.
+  const sandOwners = new Map<string, { agent: string; environment: string }>();
+  const entraOwners = new Map<string, { agent: string; environment: string }>();
+  for (const agent of registry.agents.values()) {
+    const file = registry.files.get(agent.id)!;
+    for (const [name, environment] of Object.entries(agent.environments)) {
+      const identities: [Map<string, { agent: string; environment: string }>, string, string, string][] = [
+        [sandOwners, environment.sandIdentity ?? `${agent.id}-${name}`, `environments.${name}.sandIdentity`, "Sand identity"],
+        [entraOwners, environment.entraAgentId.toLowerCase(), `environments.${name}.entraAgentId`, "Entra agent ID"],
+      ];
+      for (const [owners, identity, path, label] of identities) {
+        const owner = owners.get(identity);
+        if (!owner) owners.set(identity, { agent: agent.id, environment: name });
+        else if (owner.agent !== agent.id) {
+          error(file, path, `the ${label} "${identity}" belongs to the agent "${owner.agent}" (${owner.environment}): one identity belongs to one agent; make a new identity for "${agent.id}"`);
+        }
+      }
+    }
+  }
+
   for (const agent of registry.agents.values()) {
     const file = registry.files.get(agent.id)!;
 

@@ -213,7 +213,7 @@ export async function imageInRegistry(tag: string): Promise<boolean> {
 export function missingImageMessage(image: string): string {
   return (
     `the image ${image} is not in the GitHub Container Registry (or it is private). The deploy does not build images. Get it one of two ways:\n` +
-    `  - GitHub Actions: the workflow release.yml (a tag push, or a manual run for the tag) builds and pushes it (job "image");\n` +
+    `  - GitHub Actions: the workflow release.yml (a tag push, or a manual run on the tag: gh workflow run release.yml --ref <tag> -f tag=<tag>) builds and pushes it (job "image");\n` +
     `  - this computer, with Docker and buildx: run docker login ghcr.io, then the deploy again with --build local.`
   );
 }

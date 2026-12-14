@@ -5,6 +5,17 @@
 - Fix (web app): a path that the app does not know shows "This page does not exist" with links to the chats, the rooms
   and the agents (before: a bare "Not Found"). A room that does not exist, or where the person can invoke no agent,
   shows "This room is not available" (before: an empty channel, a composer, and the raw error).
+- Fix (`agentplane agent new`): the printed Switchboard release command has `--ref v<version>`
+  (`gh workflow run release.yml --repo <repo> --ref v<version> -f tag=v<version>`). Without it the run used the default
+  branch, and the environment `poc` accepts only tag refs. The deploy's missing-image message names the command too.
+- Change (`agentplane check`): one identity belongs to one agent. A Sand identity (`sandIdentity`, default
+  `<agent>-<environment>`) or an Entra agent ID of two agents is an error (as `agentplane agent new` refuses it). One agent
+  can use one identity in two environments. The test helper `agentYaml` gives each test agent its own Entra agent ID.
+- Feature (run contract A5): `GET /v1/openapi.json` with a token also has each run persona that the caller may invoke,
+  from the registry at the time of the request: the components `<agent>.<persona>.Input`, `.Output` and `.RunRequest`,
+  and one path item `/v1/agents/<agent>/personas/<persona>` with the persona's description. With no token, the
+  document is as before. A token that is not valid gets `401`. A test checks the document (every `$ref` resolves,
+  valid component names, path parameters) and that it matches the registry.
 - Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
 - Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
   lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to
