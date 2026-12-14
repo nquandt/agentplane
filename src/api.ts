@@ -465,6 +465,8 @@ export function createApi(options: ApiOptions): Api {
       switchboardProfile: persona?.switchboardProfile,
       instructions,
       ...(servers ? { mcp: { servers } } : {}),
+      // No answer path for the agent's questions yet: the agent asks in its answer, and the person replies.
+      questions: { route: "off" },
       clientRequestId: requestId,
     });
     let conversation: Conversation;
@@ -700,7 +702,7 @@ export function createApi(options: ApiOptions): Api {
         list.sort((a, b) => a.seq - b.seq);
       }
       // The agent's work: tool calls and notices. Their times are this read's time when they are new.
-      const at = new Date().toISOString();
+      const at = store.timestamp();
       const activity = toActivity(page, {
         times: (ids) => store.firstSeen(conversation.id, ids, at),
         ends: (ids) => store.endedAt(conversation.id, ids, at),

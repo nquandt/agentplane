@@ -64,8 +64,10 @@ const server = Bun.serve({
         });
       }
       if (parts[3] === "items") {
+        // Sand's query: lastSeq > after, in the order of firstSeq, at most limit (default 200, most 2000).
         const after = Number(url.searchParams.get("after") ?? 0);
-        return Response.json({ items: items.filter((entry) => entry.lastSeq > after) });
+        const limit = Math.min(Number(url.searchParams.get("limit") ?? 200), 2000);
+        return Response.json({ items: items.filter((entry) => entry.lastSeq > after).sort((a, b) => a.firstSeq - b.firstSeq).slice(0, limit) });
       }
       if (parts[3] === "prompts" && request.method === "POST") {
         const body = JSON.parse(text);
@@ -176,10 +178,35 @@ describe("HttpSandClient", () => {
     expect(seen.at(-1)!.path).toBe(`/v1/sessions/ses_1/prompts/${promptId}/wait?timeout=3`);
     finish(promptId, "**done**");
     const transcript = await client.transcript({ identity: "lab-dev", sessionId: "ses_1", after: 0 });
-    expect(seen.map((entry) => entry.path).slice(-2).sort()).toEqual(["/v1/sessions/ses_1", "/v1/sessions/ses_1/items?after=0&limit=500"]);
+    expect(seen.map((entry) => entry.path).slice(-2).sort()).toEqual(["/v1/sessions/ses_1", "/v1/sessions/ses_1/items?after=0&limit=2000"]);
     expect(transcript.items.map((entry) => entry.item.kind)).toEqual(["user_message", "tool_call", "assistant_message"]);
     expect(transcript.open).toEqual([]);
     expect(transcript.lastSeq).toBe(seq);
+  });
+
+  test("a long transcript: every page of items, and the cursor at the end", async () => {
+    // 4500 items; every tenth item changed again at the end (a tool call that ended later).
+    for (let n = 1; n <= 4500; n++) items.push({ item: { kind: "tool_call", id: `t${n}`, status: "running" }, firstSeq: n, lastSeq: n, promptId: "p1" });
+    seq = 4500;
+    for (const entry of items.filter((_, i) => i % 10 === 0)) entry.lastSeq = ++seq;
+    const transcript = await client.transcript({ identity: "lab-dev", sessionId: "ses_1", after: 0 });
+    expect(transcript.items).toHaveLength(4500);
+    expect(new Set(transcript.items.map((entry) => entry.item.id)).size).toBe(4500);
+    expect(transcript.items.map((entry) => entry.lastSeq)).toEqual([...transcript.items.map((entry) => entry.lastSeq)].sort((a, b) => a - b));
+    expect(transcript.lastSeq).toBe(seq);
+    expect(seen.filter((entry) => entry.path.includes("/items")).map((entry) => entry.path.split("?")[1])).toEqual([
+      "after=0&limit=2000",
+      "after=2000&limit=2000",
+      "after=3800&limit=2000",
+    ]);
+    // A read after a cursor gets only what changed after it.
+    const later = await client.transcript({ identity: "lab-dev", sessionId: "ses_1", after: 4600 });
+    expect(later.items.map((entry) => entry.lastSeq)).toEqual(items.filter((entry) => entry.lastSeq > 4600).map((entry) => entry.lastSeq));
+  });
+
+  test("the question route goes in the create body", async () => {
+    await client.createSession({ identity: "lab-dev", actor: ADA, title: "t", labels: {}, questions: { route: "off" }, clientRequestId: "ap-0123456789" });
+    expect(seen[0]!.body.questions).toEqual({ route: "off" });
   });
 
   test("interrupt: the path, the body and the actor; Sand's 409 when no prompt runs", async () => {
@@ -228,6 +255,7 @@ describe("the chat API on HttpSandClient", () => {
     expect(created.status).toBe(201);
     const { conversation } = (await created.json()) as any;
     expect(seen.find((entry) => entry.path === "/v1/sessions")!.body.labels).toEqual({ "agentplane.agent": "lab", "agentplane.kind": "chat", "agentplane.persona": "reviewer" });
+    expect(seen.find((entry) => entry.path === "/v1/sessions")!.body.questions).toEqual({ route: "off" });
     finish(prompts[0]!.id, "There are **12**.");
 
     const read = await api(new Request(`http://local/v1/conversations/${conversation.id}/messages?wait=2`, { headers }));
@@ -295,6 +323,7 @@ describe("runs on HttpSandClient: the owner headers of every call (R-7)", () => 
       expect(entry.headers).not.toHaveProperty("x-sand-owner");
     }
     expect(seen[0]!.body.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft", repositories: ["acme/widgets"] });
+    expect(seen[0]!.body.questions).toEqual({ route: "off" });
   });
 
   test("an agent's run: x-sand-owner and x-via on every call, no x-sand-on-behalf-of, no repository list", async () => {

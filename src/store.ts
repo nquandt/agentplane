@@ -436,6 +436,11 @@ export class ConversationStore {
     return this.findInput(input.conversationId, input.actor, input.clientRequestId)!;
   }
 
+  /** The time now, by the clock of the store (ISO 8601). */
+  timestamp(): string {
+    return this.now().toISOString();
+  }
+
   /** The time when Agent Plane first saw each transcript item (Sand's items have no time). No text. */
   firstSeen(conversationId: string, itemIds: readonly string[], at = this.now().toISOString()): Map<string, string> {
     const out = new Map<string, string>();

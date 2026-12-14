@@ -77,6 +77,11 @@ export class Waker {
     if (this.lastRound === null || now - this.lastRound >= this.intervalMs) void this.round("activity");
   }
 
+  /** The end of the round in flight, if there is one (a test waits on this, not on a timer). */
+  async settled(): Promise<void> {
+    await this.inFlight;
+  }
+
   /** The keepalive: a round if there was activity in the idle window, or a turn runs. */
   async tick(): Promise<PingResult[] | null> {
     const now = this.now();

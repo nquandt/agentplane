@@ -43,13 +43,19 @@ export interface CreateSessionInput extends SandOwner {
   mcp?: { servers: Record<string, SandMcpServer> };
   /** The model of this session (`<provider>/<model>`). Not set: the deployment's model, else Sand's default. */
   model?: string;
-  /** Sand S5 (unreleased after sand 0.22.0): a deadline and a turn limit. Older Sand refuses the field (400). */
+  /** Sand S5 (sand 0.23.0 and later): a deadline and a turn limit. Older Sand refuses the field (400). */
   limits?: { timeoutSeconds?: number; maxTurns?: number };
   /**
    * The Git and pull-request policy of the new sandbox (Sand R-15, nquandt/sand #245; docs/git.md "The policy of a
    * session"). Each run sends one; a chat sends none.
    */
   policy?: SessionPolicy;
+  /**
+   * Who answers the agent's questions (Sand E6, docs/elicitation.md section 3.4). Agent Plane sends `off`: the agent
+   * has no `ask` tool, decides, and says its choice in its answer. Not sent, Sand's default for a host is `parent`, and
+   * an open question waits for Agent Plane, which does not answer it yet. A Sand before 0.33.0 ignores the field.
+   */
+  questions?: { route: "off" | "parent" };
   clientRequestId: string;
 }
 
@@ -201,6 +207,7 @@ interface FakeSession {
   model?: string;
   limits?: CreateSessionInput["limits"];
   policy?: CreateSessionInput["policy"];
+  questions?: CreateSessionInput["questions"];
   archived: boolean;
   events: SandEvent[];
   /** By item ID. */
@@ -502,6 +509,7 @@ export class FakeSand implements SandClient {
       model: input.model,
       limits: input.limits,
       policy: input.policy,
+      questions: input.questions,
       archived: false,
       events: [],
       items: new Map(),
@@ -611,7 +619,7 @@ export interface HttpSandOptions {
   /** Sand's API, for example `https://sand.example.com`. */
   baseUrl: string;
   token: TokenProvider;
-  /** The harness of new sessions. Default `claude`. */
+  /** The harness of new sessions. Default `omp`. */
   harness?: string;
   /** The model of new sessions (`<provider>/<model>`). Default: Sand's default for the owner. */
   model?: string;
@@ -633,6 +641,12 @@ interface SandSnapshot {
   failure?: { promptId: string; error?: string } | null;
   lastSeq?: number;
 }
+
+/** The most items of one page of `GET /v1/sessions/<id>/items` (Sand's maximum). */
+export const SAND_ITEMS_PAGE = 2000;
+/** The most pages of one transcript read. */
+const SAND_ITEMS_PAGES = 10;
+const sortItems = (byId: Map<string, SandStoredItem>) => [...byId.values()].sort((a, b) => a.lastSeq - b.lastSeq);
 
 /** The HTTP client of Sand's host contract (sand `docs/agent-host.md`, sections 11 and 15). */
 export class HttpSandClient implements SandClient {
@@ -705,6 +719,7 @@ export class HttpSandClient implements SandClient {
       ...(input.instructions ? { instructions: input.instructions } : {}),
       ...(input.mcp && Object.keys(input.mcp.servers).length ? { mcp: input.mcp } : {}),
       ...(input.policy ? { policy: input.policy } : {}),
+      ...(input.questions ? { questions: input.questions } : {}),
     });
     if (!answer?.session?.id) throw new SandError(502, "Sand gave no session ID");
     return { sessionId: answer.session.id, sandboxId: answer.session.currentSandboxId ?? answer.sandbox?.sandboxId ?? "" };
@@ -720,16 +735,13 @@ export class HttpSandClient implements SandClient {
   }
 
   async transcript(input: ReadInput & { after: number }): Promise<SandTranscript> {
-    const [snapshot, page] = await Promise.all([
-      this.call<SandSnapshot>("GET", this.sessionPath(input.sessionId), input),
-      this.call<{ items: SandStoredItem[] }>("GET", this.sessionPath(input.sessionId, `/items?after=${input.after}&limit=500`), input),
-    ]);
-    // Filter here too: a Sand without `after` gives the last items.
-    const items = (page?.items ?? []).filter((entry) => entry.lastSeq > input.after).sort((a, b) => a.lastSeq - b.lastSeq);
+    const [snapshot, page] = await Promise.all([this.call<SandSnapshot>("GET", this.sessionPath(input.sessionId), input), this.items(input)]);
+    const items = page.items;
     const open = (snapshot.queue ?? [])
       .filter((prompt) => prompt.status === "queued" || prompt.status === "processing")
       .map((prompt) => ({ id: prompt.id, author: prompt.author, content: prompt.content, status: prompt.status as SandOpenPrompt["status"], createdAt: prompt.createdAt }));
-    const lastSeq = Math.max(snapshot.lastSeq ?? snapshot.session.lastSeq ?? 0, ...items.map((entry) => entry.lastSeq));
+    // Not all items read (a very long session): the cursor stays where the read is complete, so the next read gets the rest.
+    const lastSeq = page.complete === null ? Math.max(snapshot.lastSeq ?? snapshot.session.lastSeq ?? 0, ...items.map((entry) => entry.lastSeq)) : page.complete;
     return {
       items,
       open,
@@ -738,6 +750,29 @@ export class HttpSandClient implements SandClient {
       sessionStatus: snapshot.session.status,
       lastSeq,
     };
+  }
+
+  /**
+   * The items that changed after `after`, all pages. Sand gives the items with `lastSeq` > after in the order of
+   * `firstSeq`, at most `limit` (sand `items`, src/control/sessions/store.ts). A full page goes on after its highest
+   * `firstSeq`: each item after it is new, and an item of the page that changed again comes again (the later copy wins).
+   * `complete` is null when every page was read, else the seq up to which the read is complete.
+   */
+  private async items(input: ReadInput & { after: number }): Promise<{ items: SandStoredItem[]; complete: number | null }> {
+    const byId = new Map<string, SandStoredItem>();
+    let after = input.after;
+    for (let page = 0; ; page++) {
+      const answer = await this.call<{ items: SandStoredItem[] }>("GET", this.sessionPath(input.sessionId, `/items?after=${after}&limit=${SAND_ITEMS_PAGE}`), input);
+      const entries = answer?.items ?? [];
+      // Filter here too: a Sand without `after` gives the last items.
+      for (const entry of entries) if (entry.lastSeq > input.after) byId.set(entry.item.id, entry);
+      const top = Math.max(after, ...entries.map((entry) => entry.firstSeq));
+      if (entries.length < SAND_ITEMS_PAGE) break;
+      // No progress (a page of items that all changed again), or too many pages: the rest comes with the next read.
+      if (top <= after || page + 1 >= SAND_ITEMS_PAGES) return { items: sortItems(byId), complete: top };
+      after = top;
+    }
+    return { items: sortItems(byId), complete: null };
   }
 
   async waitPrompt(input: ReadInput & { promptId: string; timeoutSeconds: number; signal?: AbortSignal }): Promise<{ status: PromptWaitStatus }> {
