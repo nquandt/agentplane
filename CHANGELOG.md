@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix (`agentplane agent new`): the printed Switchboard release command has `--ref v<version>`
+  (`gh workflow run release.yml --repo <repo> --ref v<version> -f tag=v<version>`). Without it the run used the default
+  branch, and the environment `poc` accepts only tag refs. The deploy's missing-image message names the command too.
+- Change (`agentplane check`): one identity belongs to one agent. A Sand identity (`sandIdentity`, default
+  `<agent>-<environment>`) or an Entra agent ID of two agents is an error (as `agentplane agent new` refuses it). One agent
+  can use one identity in two environments. The test helper `agentYaml` gives each test agent its own Entra agent ID.
 - Feature (run contract A5): `GET /v1/openapi.json` with a token also has each run persona that the caller may invoke,
   from the registry at the time of the request: the components `<agent>.<persona>.Input`, `.Output` and `.RunRequest`,
   and one path item `/v1/agents/<agent>/personas/<persona>` with the persona's description. With no token, the

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { gatewayToolsLine, instructionsKey, MAX_INSTRUCTIONS_BYTES } from "../src/registry/instructions.ts";
 import { formatProblem, hasErrors, loadRegistry } from "../src/registry/load.ts";
-import { agentYaml, EXAMPLE, POOLS, registryDir } from "./helpers.ts";
+import { agentYaml, EXAMPLE, entraAgentIdOf, POOLS, registryDir } from "./helpers.ts";
 
 const messages = (root: string) => loadRegistry(root).problems.map(formatProblem);
 
@@ -49,6 +49,25 @@ describe("registry", () => {
     const found = messages(root);
     expect(found).toContain('error: agents/a.yaml environments.dev.pools[0]: the pool "shared" does not host agent identities');
     expect(found).toContain('error: agents/a.yaml environments.dev.pools[1]: the pool "nowhere" is not in pools.yaml');
+  });
+
+  test("one identity belongs to one agent: a second agent with the same Sand identity or Entra agent ID is an error", () => {
+    const a = entraAgentIdOf("a");
+    const shared = agentYaml("b").replace(`entraAgentId: "${entraAgentIdOf("b")}"`, `entraAgentId: "${a.toUpperCase()}", sandIdentity: a-dev`);
+    expect(messages(registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a"), "agents/b.yaml": shared }))).toEqual([
+      'error: agents/b.yaml environments.dev.sandIdentity: the Sand identity "a-dev" belongs to the agent "a" (dev): one identity belongs to one agent; make a new identity for "b"',
+      `error: agents/b.yaml environments.dev.entraAgentId: the Entra agent ID "${a}" belongs to the agent "a" (dev): one identity belongs to one agent; make a new identity for "b"`,
+    ]);
+    // The default Sand identity is <agent>-<environment>: a sandIdentity "b-dev" on the agent "a" takes it from "b".
+    const named = agentYaml("a").replace("pools: [shared] }", "pools: [shared], sandIdentity: b-dev }");
+    expect(messages(registryDir({ "pools.yaml": POOLS, "agents/a.yaml": named, "agents/b.yaml": agentYaml("b") }))).toEqual([
+      'error: agents/b.yaml environments.dev.sandIdentity: the Sand identity "b-dev" belongs to the agent "a" (dev): one identity belongs to one agent; make a new identity for "b"',
+    ]);
+    // One agent may use one identity in two environments.
+    const env = `{ entraAgentId: "${entraAgentIdOf("a")}", sandIdentity: a-dev, pools: [shared] }`;
+    const twice = agentYaml("a").replace(/  dev: .*\n/, `  dev: ${env}\n  prod: ${env}\n`);
+    expect(twice).toContain("  prod: {");
+    expect(messages(registryDir({ "pools.yaml": POOLS, "agents/a.yaml": twice }))).toEqual([]);
   });
 
   test("an A2A call needs both sides", () => {
@@ -195,8 +214,8 @@ ${persona("    tools: { mcp: [github], shell: false }\n    skills: [../../secret
   });
 
   test("an agent identity that is also an invoking service is refused, unless Sand denies it the audience", () => {
-    const SHARED = "00000000-0000-0000-0000-00000000c001";
-    const caller = agentYaml("caller").replace("c001", "c002").replace('invoke: { groups: ["00000000-0000-0000-0000-00000000b002"] }', `invoke: { services: ["${SHARED}"] }`);
+    const SHARED = entraAgentIdOf("x");
+    const caller = agentYaml("caller").replace('invoke: { groups: ["00000000-0000-0000-0000-00000000b002"] }', `invoke: { services: ["${SHARED}"] }`);
     const files = { "pools.yaml": POOLS, "agents/caller.yaml": caller, "agents/x.yaml": agentYaml("x") };
     expect(messages(registryDir(files))).toEqual([
       "warning: agents/caller.yaml invoke.services: a service can only start runs, and the agent has no run personas",

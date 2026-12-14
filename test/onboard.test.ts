@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { agentCommand, parseNewAgentArgs, sandIdentityEntry, type NewAgentInput } from "../src/onboard.ts";
 import { instructionsKey } from "../src/registry/instructions.ts";
 import { loadRegistry } from "../src/registry/load.ts";
-import { agentYaml, POOLS, registryDir } from "./helpers.ts";
+import { agentYaml, entraAgentIdOf, POOLS, registryDir } from "./helpers.ts";
 
 const SPONSOR = "00000000-0000-0000-0000-00000000a001";
 const GROUP = "00000000-0000-0000-0000-00000000b002";
@@ -39,6 +39,16 @@ describe("agentplane agent new", () => {
     expect(result.out).toContain("--identity docs-dev");
     expect(result.out).toContain("sand admin agent-login docs-dev github-copilot");
     expect(result.out).toContain('entraAgentId: "<client ID of the agent identity>"');
+  });
+
+  test("each printed workflow run names a tag ref (the environment poc accepts only tag refs)", () => {
+    const root = registryDir({ "pools.yaml": POOLS });
+    const { out } = agentCommand(base(root));
+    const runs = out.split("\n").filter((line) => line.includes("gh workflow run"));
+    expect(runs.length).toBe(2);
+    for (const line of runs) expect(line).toMatch(/ --ref v<[^>]+>/);
+    expect(out).toContain("gh workflow run release.yml --repo nquandt/switchboard --ref v<version> -f tag=v<version>");
+    expect(out).toContain("gh workflow run deploy-poc.yml --repo nquandt/sand --ref v<Sand version, GET /v1/version> -f release=false");
   });
 
   test("with the Entra agent ID it writes a definition and a persona that the registry accepts", () => {
@@ -77,7 +87,7 @@ describe("agentplane agent new", () => {
     const sameSand = agentCommand(base(root, "--entra-agent-id", CLIENT, "--sand-identity", "a-dev"));
     expect(sameSand.code).toBe(1);
     expect(sameSand.err).toContain('the Sand identity "a-dev" belongs to the agent "a"');
-    const sameEntra = agentCommand(base(root, "--entra-agent-id", "00000000-0000-0000-0000-00000000C001"));
+    const sameEntra = agentCommand(base(root, "--entra-agent-id", entraAgentIdOf("a").toUpperCase()));
     expect(sameEntra.code).toBe(1);
     expect(sameEntra.err).toContain("belongs to the agent \"a\"");
   });
