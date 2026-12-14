@@ -21,7 +21,7 @@ What is built (build steps a and b of the ADR's amendments):
 - Runs for a person (R-7, platform ADR 0015 gaps 3 and 4): `identity.mode: "on-behalf-of"`, with the person's
   logins in Sand, the run's repository list (S7) and a private run ("A run for a person" below).
 
-Not yet: the test form in the web app.
+- The test form in the web app ("The test form" below).
 
 ## A run persona
 
@@ -251,9 +251,14 @@ The run. `?wait=<seconds>` (at most 25) waits for the end. `Retry-After` while t
   "callback": { "url": "https://hooks.footing.example/agentplane" }, "resumes": 0,
   "outputs": { "commit": "…", "results": [], "summary": "…" }, "missing": [], "invalid": [],
   "result": { "output": { "commit": "…", "results": [], "summary": "…" }, "text": "…", "artifacts": [] },
-  "error": null
+  "error": null,
+  "session": { "id": "…", "url": "https://sand.example.com/s/…" }
 }
 ```
+
+`session`: the run's Sand session, null before Agent Plane makes it. `url` is a link to the session in Sand's web
+app, from `AGENTPLANE_SAND_WEB_URL` (`<that URL>/s/<session ID>`); null when it is not set. The session of a service
+run is the agent's: Sand may not show it to a person.
 
 Statuses: `queued`, `running`, `resuming`, `succeeded`, `failed`, `cancelled`, `timed_out`. `error.code` of a run:
 `no_output`, `output_invalid`, `provider_error`, `timeout`, `cancelled`, `internal`; for a run for a person also
@@ -283,6 +288,29 @@ a person: the caller who made it and the person only. Others get 404.
   `<agent>.<persona>.Input` and `<agent>.<persona>.Output` (the persona's schemas, unchanged) and
   `<agent>.<persona>.RunRequest` (the body of `POST /v1/runs` for this persona), and one path item
   `/v1/agents/<agent>/personas/<persona>` with the persona's description. A token that is not valid gets `401`.
+
+## The test form
+
+An agent's page in the web app (`/agents/<id>`) has the card "Test a run" when the agent has run personas
+(`runPersonas` of the agent detail, docs/api.md). Only a caller who may invoke the agent can use it. For each run
+persona the form:
+
+1. Reads `GET /v1/agents/{id}/personas/{persona}` and makes a field for each property of the input schema: text,
+   number, integer, check box, a list for an `enum`, and a list of values (one on each line) for an array of
+   primitive values. It marks the required fields and shows each description and default. For other shapes (nested
+   objects, arrays of objects, more than one type, no schema) it shows a JSON editor and says why. The button "Edit as
+   JSON" always gives the JSON editor.
+2. Checks the input against the input schema before it sends it (the same check as the server).
+3. Starts the run with `POST /v1/runs`, as the signed-in person, with a new `Idempotency-Key` and
+   `metadata: { "source": "web-test-form" }`. "Run as my work" sends `identity: { "mode": "on-behalf-of" }` with the
+   person as the subject: the persona must have `repositories` ("A run for a person"). A refusal (problem+json) shows
+   its title, the problems and a next step.
+4. Reads `GET /v1/runs/{id}?wait=20` until the run ends, and shows the status, the outputs so far, the output checked
+   against the output schema, the error with a next step, `usage` when the run has it, and the Sand session (a link
+   when `session.url` is set). "Cancel the run" sends `POST /v1/runs/{id}/cancel`.
+
+The run is real: it uses a Sand session, the agent's (or the person's) inference and can push branches that the
+persona allows.
 
 ## Webhooks
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Web app: the run test form on an agent's page. A form from each run persona's input schema (or a JSON editor)
+  starts a real run with `POST /v1/runs` and shows its state, the output checked against the output schema, the error
+  with a next step, and the Sand session; Cancel stops it. The agent detail has `runPersonas`; the run view has
+  `session` (`AGENTPLANE_SAND_WEB_URL` gives its link).
 - Feature (Sand E6, route `parent`): the agent of a chat or a thread can ask a question. Each Sand session of a chat
   or a thread sets `questions: { route: "parent" }` (a run keeps `off`). The messages answer has `questions` (the
   open questions of the agent, from Sand's `GET /v1/sessions/<id>/requests?status=open`) and `turn.phase: "input"`;

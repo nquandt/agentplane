@@ -89,6 +89,7 @@ platform agent).
 | `AGENTPLANE_WEBHOOKS`, `AGENTPLANE_RUN_SWEEP_SECONDS`, `AGENTPLANE_RUN_INACTIVITY_SECONDS`, `AGENTPLANE_RUN_RETENTION_DAYS` | Runs: the callback hosts, the receiver's Entra audience (a token of the managed identity on each try) and an optional secret (by variable name) of each caller, the sweep of active runs (default 15 s), the inactivity before a resume (default 300 s), and the days a run is kept after its end (default 7). docs/runs.md, "Webhooks". |
 | `AGENTPLANE_RUN_SANDBOX_CLEANUP` | At a run's end (`succeeded`, `failed`, `cancelled`, `timed_out`): `delete` its Sand sandbox (default) or `keep` it, for debugging. A failed delete is tried again at the sweep, 5 tries in all. docs/runs.md, "The end of a run". |
 | `AGENTPLANE_SAND_SESSION_LIMITS=1` | Send a run's deadline and turn limit to Sand (`limits`, Sand S5; a Sand without it refuses the field). Default off: Agent Plane checks the deadline at each read. |
+| `AGENTPLANE_SAND_WEB_URL` | Optional. Sand's web app (`https://<host>`). Set: the run view gives a link to the run's session, `<URL>/s/<session ID>` (docs/runs.md). Not set: only the session ID. |
 | `AGENTPLANE_FAKE_SAND_DELAY_MS` | The time of a fake turn. Default 1500, so that the web app shows the "working" state. |
 | `AGENTPLANE_WEB_DIR` | The built web app. Default `<repo>/web/dist`. |
 | `AGENTPLANE_VERSION` | The version that `GET /v1/version` gives. Default: the version in `package.json`. The deploy sets the image tag. |

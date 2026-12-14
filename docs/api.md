@@ -113,6 +113,7 @@ interface AgentDetail {
   invoke: { people: Person[]; groups: { id: string; member: boolean }[] };
   personas: { id: string; description: string; default: boolean; instructions: string | null }[];
   instructions: string | null;              // an agent with no persona: the instructions of its sessions
+  runPersonas: { id: string; description: string; default: boolean }[];   // docs/runs.md; [] when none
   grants: { upstream: string; maxTier: "read" | "write" | "destructive"; note: string | null; tools: string }[];
   mcp: { servers: Record<string, { gateway: string; tools: string[] }> } | null;  // as a new Sand session gets it
   environments: { name: string; current: boolean; pools: { id: string; description: string | null }[] }[];
@@ -124,6 +125,8 @@ interface AgentDetail {
 - `instructions`: the text that a Sand session gets (`instructions` of `POST /v1/sessions`): a header and the
   persona's file. Null when `access.readInstructions` is false: only a caller who may invoke or maintain the agent,
   or an auditor, reads it.
+- `runPersonas`: the run personas of the agent (docs/runs.md), in registry order; the first is the default. The web
+  app's test form uses them. Their schemas: `GET /v1/agents/{id}/personas/{persona}`.
 - `tools` of a grant: `<upstream>__*`, the pattern of the session's gateway tools (the same function as `mcp`).
 - `current`: the environment of this deployment.
 - Not in the answer: the identities of an environment (Entra agent ID, Sand identity, GitHub App, Teams bot), the
