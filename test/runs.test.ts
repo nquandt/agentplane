@@ -48,9 +48,9 @@ let logged: string[];
 const SAND = "service:00000000-0000-0000-0000-0000000005a0";
 const sandGateway: As = { principal: SAND, roles: ["AgentPlane.Invoke"] };
 
-function setup(options: { sessionLimits?: boolean; tools?: boolean; webhooks?: boolean; cleanup?: "delete" | "keep" } = {}) {
+function setup(options: { sessionLimits?: boolean; tools?: boolean; webhooks?: boolean; cleanup?: "delete" | "keep"; sandFeatures?: readonly string[] } = {}) {
   clock = new Date("2026-12-09T10:00:00.000Z");
-  sand = new FakeSand({ manual: true });
+  sand = new FakeSand({ manual: true, features: options.sandFeatures });
   runs = new RunStore(":memory:");
   ids = 0;
   posted = [];
@@ -184,10 +184,22 @@ describe("POST /v1/runs", () => {
     expect(linked.body.session).toEqual({ id: sessionOf("run_1"), url: `https://sand.example.com/s/${sessionOf("run_1")}` });
   });
 
-  test("the author persona gets only its granted MCP tools", async () => {
+  test("the author persona gets only its enforced MCP tools", async () => {
     await start({ agent: "footing", persona: "author", input: { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets" } });
-    expect(fakeSession("run_1").mcp).toEqual({ servers: { default: { gateway: "default", tools: ["github__*"] } } });
+    expect(fakeSession("run_1").mcp).toEqual({ servers: { default: { gateway: "default", tools: ["github__*"], enforce: true } } });
     expect(fakeSession("run_1").policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft" });
+  });
+
+  test("an MCP persona is refused when Sand does not advertise enforcement", async () => {
+    setup({ sandFeatures: [] });
+    const refused = await start({ agent: "footing", persona: "author", input: { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets" } });
+    expect(refused.status).toBe(400);
+    expect(refused.body).toMatchObject({ code: "unsupported_feature" });
+    expect(refused.body.detail).toContain("mcp-tool-enforcement");
+    expect(runs.active()).toEqual([]);
+    expect(sand.sessions.size).toBe(0);
+
+    expect((await start({ agent: "footing", input: INPUT }, footing, "reader-key")).status).toBe(202);
   });
 
   test("the limits are capped by the persona, and go to Sand with S5", async () => {

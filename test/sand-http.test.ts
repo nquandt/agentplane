@@ -3,7 +3,7 @@ import { createApi, type Api } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { RunStore } from "../src/runs/store.ts";
-import { HttpSandClient, SandError } from "../src/sand.ts";
+import { HttpSandClient, MCP_TOOL_ENFORCEMENT_FEATURE, SandError } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
 import { EXAMPLE, PERSON, LAB_TEAM } from "./helpers.ts";
 
@@ -22,6 +22,7 @@ const prompts: { id: string; author: string; content: string; status: string; cr
 let refuse: number | null = null;
 /** The requests of the session (Sand E2); null: a Sand before 0.33.0 (no such path). */
 let requests: { id: string; promptId: string | null; request: any; status: string; createdAt: string; resolvedAt: string | null }[] | null = null;
+let sandFeatures = [MCP_TOOL_ENFORCEMENT_FEATURE];
 /** Sand's `error.code` of a refusal. */
 let refuseCode = "forbidden";
 
@@ -42,6 +43,7 @@ const server = Bun.serve({
     const url = new URL(request.url);
     const text = await request.text();
     seen.push({ method: request.method, path: url.pathname + url.search, headers: Object.fromEntries(request.headers), body: text ? JSON.parse(text) : undefined });
+    if (request.method === "GET" && url.pathname === "/v1/version") return Response.json({ version: "dev", api: 1, features: sandFeatures });
     if (refuse) return Response.json({ error: { code: refuseCode, message: "the identity is not in the list of this host" } }, { status: refuse });
     const parts = url.pathname.split("/").filter(Boolean);
     if (request.method === "POST" && url.pathname === "/v1/sessions") {
@@ -131,11 +133,22 @@ beforeEach(() => {
   seq = 0;
   refuse = null;
   refuseCode = "forbidden";
+  sandFeatures = [MCP_TOOL_ENFORCEMENT_FEATURE];
   requests = null;
   client = new HttpSandClient({ baseUrl: `http://127.0.0.1:${server.port}/`, token: async () => "test-token", model: "anthropic/claude-x" });
 });
 
 describe("HttpSandClient", () => {
+  test("feature detection reads Sand's public version feature list", async () => {
+    expect(await client.supportsFeature(MCP_TOOL_ENFORCEMENT_FEATURE)).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: "GET", path: "/v1/version", headers: { accept: "application/json" } });
+    expect(seen[0]!.headers).not.toHaveProperty("authorization");
+
+    sandFeatures = [];
+    expect(await client.supportsFeature(MCP_TOOL_ENFORCEMENT_FEATURE)).toBe(false);
+  });
+
   test("create session: the path, the body and the host headers", async () => {
     const ref = await client.createSession({
       identity: "lab-dev",
@@ -145,7 +158,7 @@ describe("HttpSandClient", () => {
       labels: { "agentplane.agent": "lab" },
       switchboardProfile: "reviewer",
       instructions: "You are the agent.",
-      mcp: { servers: { default: { gateway: "default", tools: ["github__*", "ado__*"] } } },
+      mcp: { servers: { default: { gateway: "default", tools: ["github__*", "ado__*"], enforce: true } } },
       policy: { git: "push-branch", branchPrefix: "agent/lab/", pullRequest: "draft" },
       clientRequestId: "ap-0123456789",
     });
@@ -168,7 +181,7 @@ describe("HttpSandClient", () => {
       clientRequestId: "ap-0123456789",
       model: "anthropic/claude-x",
       instructions: "You are the agent.",
-      mcp: { servers: { default: { gateway: "default", tools: ["github__*", "ado__*"] } } },
+      mcp: { servers: { default: { gateway: "default", tools: ["github__*", "ado__*"], enforce: true } } },
       policy: { git: "push-branch", branchPrefix: "agent/lab/", pullRequest: "draft" },
     });
     // switchboardProfile is not a field of Sand's API.
@@ -370,27 +383,29 @@ describe("runs on HttpSandClient: the owner headers of every call (R-7)", () => 
     finish(prompts[1]!.id, JSON.stringify({ branch: "agent/footing/readme", summary: "Added a README." }));
     expect((await read(api)).status).toBe("succeeded");
     await api.settleRuns();
-    const calls = seen.map((entry) => `${entry.method} ${entry.path.split("?")[0]}`);
+    const sessionCalls = seen.filter((entry) => entry.path !== "/v1/version");
+    const calls = sessionCalls.map((entry) => `${entry.method} ${entry.path.split("?")[0]}`);
     // The create, both prompts, the reads, the archive and the sandbox delete.
     expect(calls).toEqual(expect.arrayContaining(["POST /v1/sessions", "POST /v1/sessions/ses_1/prompts", "GET /v1/sessions/ses_1/items", "PATCH /v1/sessions/ses_1", "DELETE /v1/sandboxes/sbx_1"]));
     expect(calls.filter((call) => call === "POST /v1/sessions/ses_1/prompts")).toHaveLength(2);
-    for (const entry of seen) {
+    for (const entry of sessionCalls) {
       expect(entry.headers).toMatchObject({ "x-sand-on-behalf-of": PERSON_ID, "x-via": FOOTING, "x-sand-actor": ASKER });
       expect(entry.headers).not.toHaveProperty("x-sand-owner");
     }
-    expect(seen[0]!.body.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft", repositories: ["acme/widgets"] });
-    expect(seen[0]!.body.questions).toEqual({ route: "off" });
+    expect(sessionCalls[0]!.body.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft", repositories: ["acme/widgets"] });
+    expect(sessionCalls[0]!.body.questions).toEqual({ route: "off" });
   });
 
   test("an agent's run: x-sand-owner and x-via on every call, no x-sand-on-behalf-of, no repository list", async () => {
     const api = runsApi();
     await run(api, { agent: "footing", persona: "author", input: INPUT });
     expect((await read(api)).status).toBe("running");
-    for (const entry of seen) {
+    const sessionCalls = seen.filter((entry) => entry.path !== "/v1/version");
+    for (const entry of sessionCalls) {
       expect(entry.headers).toMatchObject({ "x-sand-owner": "agent:footing-dev", "x-via": FOOTING, "x-sand-actor": "agent:footing-dev" });
       expect(entry.headers).not.toHaveProperty("x-sand-on-behalf-of");
     }
-    expect(seen[0]!.body.policy).not.toHaveProperty("repositories");
+    expect(sessionCalls[0]!.body.policy).not.toHaveProperty("repositories");
   });
 
   test("Sand's grant_required becomes a run error that tells the person to grant Footing", async () => {

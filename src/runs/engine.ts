@@ -20,7 +20,7 @@
  *   and the sweep tries again, up to `MAX_CLEANUP_ATTEMPTS` tries in all.
  */
 import type { SessionPolicy } from "./policy.ts";
-import type { SandClient, SandItem, SandOwner, SandStoredItem } from "../sand.ts";
+import type { SandClient, SandItem, SandMcpServer, SandOwner, SandStoredItem } from "../sand.ts";
 import { SandError } from "../sand.ts";
 import { validateJson, type JsonSchema } from "./json-schema.ts";
 import { hintPrompt, resumePrompt, type OutputMode } from "./instructions.ts";
@@ -46,7 +46,7 @@ export interface RunSession {
   mode: OutputMode;
   /** The cap of hints with no progress (`limits.hints` of the persona). */
   hints: number;
-  mcp?: { servers: Record<string, { gateway: string; tools: string[] }> };
+  mcp?: { servers: Record<string, SandMcpServer> };
   labels: Record<string, string>;
   title: string;
   /** Sand's session policy (R-15): always sent for a run. */

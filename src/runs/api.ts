@@ -14,7 +14,8 @@ import { MAX_WAIT_SECONDS, RunEngine, type RunSession } from "./engine.ts";
 import { runMcpServers, runPrompt } from "./instructions.ts";
 import { MAX_REPOSITORIES, narrowCapabilities, repositoryKey, sessionPolicy } from "./policy.ts";
 import { validateJson, type JsonSchema } from "./json-schema.ts";
-import { outputState } from "./tools.ts";
+import { MCP_TOOL_ENFORCEMENT_FEATURE, SandError, type SandClient } from "../sand.ts";
+import { outputState, type OutputState } from "./tools.ts";
 import { callbackProblem, type WebhookCaller, type Webhooks } from "./webhooks.ts";
 import { isTerminal, type RunRecord, type RunStore } from "./store.ts";
 
@@ -114,6 +115,7 @@ export interface RunsOptions {
   engine: RunEngine;
   environment: string;
   gateway: string;
+  sand: SandClient;
   now: () => Date;
   newId?: () => string;
   /** The callers' registered callback hosts and secrets. Not set: `callback` is refused. */
@@ -401,6 +403,21 @@ export function createRunsApi(options: RunsOptions) {
     if (req.input === undefined) throw new Problem("invalid_input", "the request has no input", ["(input): required"]);
     const inputProblems = validateJson(loaded.input, req.input);
     if (inputProblems.length > 0) throw new Problem("invalid_input", "the input does not match the input schema of the persona", inputProblems);
+    if (persona.tools.mcp.length > 0) {
+      let supported: boolean;
+      try {
+        supported = await options.sand.supportsFeature(MCP_TOOL_ENFORCEMENT_FEATURE);
+      } catch (cause) {
+        if (!(cause instanceof SandError)) throw cause;
+        throw new Problem("unavailable", `cannot check Sand's ${MCP_TOOL_ENFORCEMENT_FEATURE} feature: ${cause.message}`);
+      }
+      if (!supported) {
+        throw new Problem(
+          "unsupported_feature",
+          `Sand must advertise "${MCP_TOOL_ENFORCEMENT_FEATURE}" in GET /v1/version to run persona "${persona.id}" with tools.mcp`,
+        );
+      }
+    }
     // R-7: a person's run is the person's work, in their Sand context, on the repositories of the run only.
     const owner = req.identity?.mode === "on-behalf-of" ? personOwner(req.identity.subject, caller) : null;
     const repositories = owner ? personRepositories(agent, persona, req.input) : null;

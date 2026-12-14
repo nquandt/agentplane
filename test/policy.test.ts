@@ -41,8 +41,8 @@ describe("session policy (R-15)", () => {
 
   test("pullRequest none: no pull-request upstream among the MCP servers", () => {
     const persona = RunPersona.parse({ id: "p", description: "d", input: "i.json", output: "o.json", tools: { mcp: ["github", "confluence"] } });
-    expect(runMcpServers(persona, "default", "none")).toEqual({ default: { gateway: "default", tools: ["confluence__*"] } });
-    expect(runMcpServers(persona, "default", "draft")).toEqual({ default: { gateway: "default", tools: ["github__*", "confluence__*"] } });
+    expect(runMcpServers(persona, "default", "none")).toEqual({ default: { gateway: "default", tools: ["confluence__*"], enforce: true } });
+    expect(runMcpServers(persona, "default", "draft")).toEqual({ default: { gateway: "default", tools: ["github__*", "confluence__*"], enforce: true } });
     const only = RunPersona.parse({ id: "p", description: "d", input: "i.json", output: "o.json", tools: { mcp: ["github"] } });
     expect(runMcpServers(only, "default", "none")).toBeUndefined();
   });

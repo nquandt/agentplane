@@ -972,6 +972,7 @@ export function createApi(options: ApiOptions): Api {
       engine,
       environment: conversations.environment,
       gateway,
+      sand: conversations.sand,
       now,
       newId: options.runs.newId,
       webhooks,
