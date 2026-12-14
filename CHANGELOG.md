@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0
+
 - Web app: the run test form on an agent's page. A form from each run persona's input schema (or a JSON editor)
   starts a real run with `POST /v1/runs` and shows its state, the output checked against the output schema, the error
   with a next step, and the Sand session; Cancel stops it. The agent detail has `runPersonas`; the run view has

@@ -174,7 +174,7 @@ The phase 1 paths stay: `POST /v1/agents/{id}/conversations` makes a chat with o
 
 ## Questions of the agent
 
-Since the release after 0.10.1, with Sand 0.33.0 or later (Sand E2 and E6, sand `docs/elicitation.md`).
+Since 0.11.0, with Sand 0.33.0 or later (Sand E2 and E6, sand `docs/elicitation.md`).
 
 - **The route.** Each Sand session of a chat or a thread sets `questions: { route: "parent" }`: Agent Plane is the
   parent, and the agent has its `ask` tool. A run sets `off`: the agent has no `ask` tool, decides, and says its
