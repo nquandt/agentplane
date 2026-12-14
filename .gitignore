@@ -14,3 +14,9 @@ node_modules/
 *-profile.json
 !examples/*-profile.json
 identities*.json
+
+# Local SQLite stores (AGENTPLANE_DB) and agent worktrees
+*.db
+*.db-shm
+*.db-wal
+.claude/

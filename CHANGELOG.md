@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
+
 ## 0.10.1
 
 - Change (platform ADR 0016): the image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane:<tag>`, pushed
