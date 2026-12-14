@@ -121,6 +121,8 @@ export interface RunsOptions {
   callers?: ReadonlyMap<string, WebhookCaller>;
   /** Days that a run is kept after its end (`expiresAt`), at least 7. */
   retentionDays?: number;
+  /** Sand's web app (`AGENTPLANE_SAND_WEB_URL`): the run view links its session as `<url>/s/<session ID>`. */
+  sandWebUrl?: string;
 }
 
 /** A run is kept at least this many days after its end (R-4). */
@@ -289,7 +291,7 @@ async function sha256(text: string): Promise<string> {
  * and `invalid` are there in every state (amendment 6: partial outputs are part of the run). `output`: the persona's
  * output schema, for `missing` (not there when the persona is gone).
  */
-export function runView(run: RunRecord, output?: JsonSchema | null, retentionDays = RETENTION_DAYS) {
+export function runView(run: RunRecord, output?: JsonSchema | null, retentionDays = RETENTION_DAYS, sandWebUrl?: string) {
   const terminal = isTerminal(run.status);
   const expiresAt = run.finishedAt ? new Date(Date.parse(run.finishedAt) + retentionDays * 86_400_000).toISOString() : null;
   const state = output ? outputState(output, run.outputs, run.invalid) : { outputs: run.outputs ?? {}, missing: [], invalid: run.invalid ?? {} };
@@ -313,6 +315,9 @@ export function runView(run: RunRecord, output?: JsonSchema | null, retentionDay
     expiresAt,
     ...(run.callbackUrl ? { callback: { url: run.callbackUrl } } : {}),
     resumes: run.resumes,
+    // The run's Sand session (the newest one, after a resume), for the people who debug the run. Sand decides who may
+    // open it: its owner (the person of a run for a person), not every reader of the run.
+    session: run.sessionId ? { id: run.sessionId, url: sandWebUrl ? `${sandWebUrl.replace(/\/+$/, "")}/s/${encodeURIComponent(run.sessionId)}` : null } : null,
     outputs: state.outputs,
     missing: state.missing,
     invalid: Object.entries(state.invalid).map(([field, problems]) => ({ field, problems })),
@@ -471,7 +476,7 @@ export function createRunsApi(options: RunsOptions) {
   }
 
   function view(registry: Registry, run: RunRecord) {
-    return runView(run, loadedRun(registry, run)?.loaded.output, options.retentionDays);
+    return runView(run, loadedRun(registry, run)?.loaded.output, options.retentionDays, options.sandWebUrl);
   }
 
   /**

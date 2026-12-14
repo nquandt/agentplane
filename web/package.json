@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "mock": "bun scripts/mock-server.ts",
-    "shots": "node scripts/screenshots.mjs"
+    "shots": "node scripts/screenshots.mjs",
+    "e2e": "node scripts/e2e-run-form.mjs"
   },
   "dependencies": {
     "@azure/msal-browser": "^5.31.2",

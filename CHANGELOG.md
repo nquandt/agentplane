@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Web app: the run test form on an agent's page. A form from each run persona's input schema (or a JSON editor)
+  starts a real run with `POST /v1/runs` and shows its state, the output checked against the output schema, the error
+  with a next step, and the Sand session; Cancel stops it. The agent detail has `runPersonas`; the run view has
+  `session` (`AGENTPLANE_SAND_WEB_URL` gives its link).
 - Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
 - Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
   lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to

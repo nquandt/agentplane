@@ -110,6 +110,8 @@ export interface ApiOptions {
     inactivitySeconds?: number;
     /** Days a run is kept after its end (`expiresAt`), at least 7. */
     retentionDays?: number;
+    /** Sand's web app, for the link to a run's session (`AGENTPLANE_SAND_WEB_URL`). Not set: the view gives no URL. */
+    sandWebUrl?: string;
     /** At a run's end: delete its Sand sandbox (default), or keep it (`AGENTPLANE_RUN_SANDBOX_CLEANUP=keep`). */
     sandboxCleanup?: SandboxCleanupMode;
     /** Where a failed sandbox delete is logged (default `console.error`; tests inject one). */
@@ -253,6 +255,9 @@ function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller,
       })),
       // An agent with no persona: the instructions of its sessions.
       instructions: agent.personas.length === 0 ? instructions() : null,
+      // The run personas (docs/runs.md): the web app's test form reads each one's schemas from
+      // `GET /v1/agents/{id}/personas/{persona}`.
+      runPersonas: runPersonaViews(agent).map(({ id, description }, index) => ({ id, description, default: index === 0 })),
       grants: agent.grants.map((grant) => ({ upstream: grant.upstream, maxTier: grant.maxTier, note: grant.note ?? null, tools: toolPattern(grant.upstream) })),
       mcp: servers ? { servers } : null,
       environments: Object.entries(agent.environments).map(([name, environment]) => ({
@@ -851,6 +856,7 @@ export function createApi(options: ApiOptions): Api {
       webhooks,
       callers: hooks?.callers,
       retentionDays: options.runs.retentionDays,
+      sandWebUrl: options.runs.sandWebUrl,
     });
   }
 

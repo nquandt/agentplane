@@ -13,6 +13,9 @@ import type {
   Person,
   Principal,
   Room,
+  RunPersonaDetail,
+  RunProblemBody,
+  RunView,
 } from "./types.ts";
 
 export class ApiError extends Error {
@@ -34,6 +37,30 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   if (!answer.ok) {
     const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
     throw new ApiError(answer.status, err?.code ?? "http_error", err?.message ?? `${method} ${path} answered ${answer.status}`);
+  }
+  return data as T;
+}
+
+/** An error of the run API: problem+json, with the field problems. */
+export class RunProblem extends ApiError {
+  constructor(readonly problem: RunProblemBody) {
+    super(problem.status, problem.code, problem.detail || problem.title || `the run API answered ${problem.status}`);
+    this.name = "RunProblem";
+  }
+}
+
+/** A call of the run API (docs/runs.md): its errors are problem+json. */
+async function runCall<T>(method: string, path: string, body?: unknown, extra: { key?: string; signal?: AbortSignal } = {}): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json", ...(await authHeaders()) };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (extra.key) headers["idempotency-key"] = extra.key;
+  const answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: extra.signal });
+  const data = (await answer.json().catch(() => null)) as Partial<RunProblemBody> & { error?: { code?: string; message?: string } } | null;
+  if (!answer.ok) {
+    // A refusal before the run API (for example a sign-in error of the conversation API) has the other format.
+    const code = data?.code ?? data?.error?.code ?? "http_error";
+    const detail = data?.detail ?? data?.error?.message ?? `${method} ${path} answered ${answer.status}`;
+    throw new RunProblem({ status: answer.status, code, title: data?.title, detail, errors: data?.errors });
   }
   return data as T;
 }
@@ -60,6 +87,11 @@ export const api = {
   agents: () => call<{ agents: AgentSummary[] }>("GET", "/v1/agents").then((r) => r.agents),
   directory: () => call<{ agents: DirectoryEntry[] }>("GET", "/v1/directory").then((r) => r.agents),
   agent: (agentId: string) => call<AgentDetailAnswer>("GET", `/v1/agents/${enc(agentId)}`),
+  runPersona: (agentId: string, persona: string) => call<RunPersonaDetail>("GET", `/v1/agents/${enc(agentId)}/personas/${enc(persona)}`),
+  startRun: (body: Record<string, unknown>, key: string) => runCall<RunView>("POST", "/v1/runs", body, { key }),
+  /** The run; `wait` > 0: a long poll until it changes or the time ends (at most 25 s). */
+  run: (id: string, wait: number, signal?: AbortSignal) => runCall<RunView>("GET", `/v1/runs/${enc(id)}${wait > 0 ? `?wait=${wait}` : ""}`, undefined, { signal }),
+  cancelRun: (id: string) => runCall<RunView>("POST", `/v1/runs/${enc(id)}/cancel`),
   access: (agentId: string) => call<AgentAccess>("GET", `/v1/agents/${enc(agentId)}/access`),
 
   chats: () => call<{ chats: Conversation[] }>("GET", "/v1/chats").then((r) => r.chats),

@@ -7,6 +7,7 @@
 // message with the word "fail" makes the turn fail. When web/dist exists, the mock also serves the built app.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { exampleValue, validateJson, type JsonSchema } from "../../src/runs/json-schema.ts";
 
 type Principal = string;
 interface Person { principal: Principal; name: string | null }
@@ -375,7 +376,100 @@ function readable(id: string, caller: Caller): Stored {
   return s;
 }
 
-const publicView = (a: Agent) => ({ id: a.id, displayName: a.displayName, description: a.description, team: a.team, visibility: a.visibility, personas: a.personas });
+const publicView = (a: Agent) => ({
+  id: a.id, displayName: a.displayName, description: a.description, team: a.team, visibility: a.visibility,
+  personas: [...a.personas, ...runPersonas(a).map((x, i) => ({ id: x.id, description: x.description, kind: "run", ...(i === 0 ? { default: true } : {}) }))],
+});
+
+// ---- Runs (docs/runs.md), simplified: a run ends after MOCK_REPLY_MS with an output from the output schema; an input
+// with the word "fail" makes it fail. MOCK_SAND_WEB_URL gives the link to the "Sand session".
+
+interface RunPersona { id: string; description: string; input: JsonSchema | null; output: JsonSchema | null; limits: { timeoutSeconds: number; maxTurns?: number } }
+function runPersonas(agent: Agent): RunPersona[] {
+  const schema = (file?: string) => (file ? (JSON.parse(readFileSync(join(REGISTRY, "agents", agent.id, file), "utf8")) as JsonSchema) : null);
+  return (agent.raw.runPersonas ?? []).map((x: any) => ({ id: x.id, description: x.description, input: schema(x.input), output: schema(x.output), limits: x.limits ?? { timeoutSeconds: 1800 } }));
+}
+interface MockRun { view: Record<string, any>; caller: Principal; waiters: Set<() => void> }
+const runs = new Map<string, MockRun>();
+const runKeys = new Map<string, string>(); // caller + Idempotency-Key -> run ID
+const problem = (status: number, code: string, detail: string, errors?: string[]) =>
+  new Response(JSON.stringify({ type: `https://agentplane.dev/problems/${code}`, title: detail, status, detail, code, ...(errors ? { errors } : {}) }), { status, headers: { "content-type": "application/problem+json" } });
+
+async function runRoute(request: Request, caller: Caller, p: string[], url: URL): Promise<Response> {
+  const m = request.method;
+  if (p.length === 2 && m === "POST") {
+    const key = request.headers.get("idempotency-key");
+    if (!key) return problem(400, "invalid_request", "the header Idempotency-Key is required (1-255 visible ASCII characters)");
+    const known = runKeys.get(`${caller.principal}\n${key}`);
+    if (known) return json(runs.get(known)!.view, 200);
+    const input = await body(request);
+    const agent = agents.get(String(input.agent));
+    const personas = agent ? runPersonas(agent) : [];
+    if (!agent || personas.length === 0) return problem(400, "unknown_agent", `there is no agent "${input.agent}" with run personas`);
+    const decision = canInvoke(agent, caller);
+    if (!decision.allow) return problem(403, "forbidden", decision.message);
+    const persona = input.persona ? personas.find((x) => x.id === input.persona) : personas[0];
+    if (!persona) return problem(400, "invalid_request", `the agent "${agent.id}" has no run persona "${input.persona}"`);
+    const problems = persona.input ? validateJson(persona.input, input.input) : [];
+    if (input.input === undefined || problems.length) return problem(400, "invalid_input", "the input does not match the input schema of the persona", problems.length ? problems : ["(input): required"]);
+    if (input.identity?.mode === "on-behalf-of" && !agent.raw.runPersonas.find((x: any) => x.id === persona.id)?.repositories) {
+      return problem(400, "invalid_request", `the run persona "${persona.id}" has no repository list: a run for a person needs "repositories" in the registry`);
+    }
+    const id = `run_mock${runs.size + 1}`;
+    const now = new Date();
+    const session = `ses-mock-${runs.size + 1}`;
+    const web = process.env.MOCK_SAND_WEB_URL;
+    const run: MockRun = {
+      caller: caller.principal,
+      waiters: new Set(),
+      view: {
+        id, agent: agent.id, persona: persona.id, status: "running",
+        identity: input.identity?.mode === "on-behalf-of" ? { mode: "on-behalf-of", subject: String(input.identity.subject) } : { mode: "service" },
+        metadata: input.metadata ?? {}, input: input.input, limits: persona.limits,
+        createdAt: now.toISOString(), startedAt: now.toISOString(), finishedAt: null,
+        deadlineAt: new Date(now.getTime() + persona.limits.timeoutSeconds * 1000).toISOString(), updatedAt: now.toISOString(),
+        expiresAt: null, resumes: 0, session: { id: session, url: web ? `${web.replace(/\/+$/, "")}/s/${session}` : null },
+        outputs: {}, missing: Object.keys((persona.output?.properties as object) ?? {}), invalid: [], result: null, error: null,
+      },
+    };
+    runs.set(id, run);
+    runKeys.set(`${caller.principal}\n${key}`, id);
+    const fails = JSON.stringify(input.input).includes("fail");
+    setTimeout(() => {
+      if (run.view.status !== "running") return;
+      const end = new Date().toISOString();
+      const output = persona.output ? exampleValue(persona.output) : {};
+      Object.assign(run.view, fails
+        ? { status: "failed", finishedAt: end, updatedAt: end, error: { code: "internal", message: "the mock run failed (the input has the word \"fail\")", retryable: true } }
+        : { status: "succeeded", finishedAt: end, updatedAt: end, outputs: output, missing: [], result: { output, artifacts: [] } });
+      for (const wake of [...run.waiters]) wake();
+    }, REPLY_MS);
+    return json(run.view, 202);
+  }
+  const run = runs.get(p[2] ?? "");
+  if (!run || run.caller !== caller.principal) return problem(404, "not_found", `there is no run "${p[2]}"`);
+  if (p.length === 3 && m === "GET") {
+    const wait = Math.max(0, Math.min(25, Number(url.searchParams.get("wait") ?? 0) || 0));
+    if (wait > 0 && run.view.status === "running") {
+      await new Promise<void>((resolve) => {
+        const done = () => { clearTimeout(timer); run.waiters.delete(done); resolve(); };
+        const timer = setTimeout(done, wait * 1000);
+        run.waiters.add(done);
+        request.signal.addEventListener("abort", done, { once: true });
+      });
+    }
+    return json(run.view);
+  }
+  if (p.length === 4 && p[3] === "cancel" && m === "POST") {
+    if (run.view.status === "running") {
+      const end = new Date().toISOString();
+      Object.assign(run.view, { status: "cancelled", finishedAt: end, updatedAt: end, error: { code: "cancelled", message: "the caller cancelled the run", retryable: false } });
+      for (const wake of [...run.waiters]) wake();
+    }
+    return json(run.view, 202);
+  }
+  return problem(404, "not_found", "no such path");
+}
 const byActivity = (a: Stored, b: Stored) => b.conversation.lastActivityAt.localeCompare(a.conversation.lastActivityAt);
 
 async function create(kind: "chat" | "thread", request: Request, caller: Caller, team?: string): Promise<Response> {
@@ -471,6 +565,7 @@ Persona: ${persona.id}. ${persona.description}` : ""}
         sponsors: agent.sponsors.map(person), maintainers: list(raw.maintainers), invoke: list(raw.invoke),
         personas: agent.personas.map((x, i) => ({ ...x, default: i === 0, instructions: text(x) })),
         instructions: agent.personas.length === 0 ? text() : null,
+        runPersonas: runPersonas(agent).map((x, i) => ({ id: x.id, description: x.description, default: i === 0 })),
         grants: (raw.grants ?? []).map((g: any) => ({ upstream: g.upstream, maxTier: g.maxTier, note: g.note ?? null, tools: `${g.upstream}__*` })),
         mcp: upstreams.length ? { servers: { default: { gateway: "default", tools: upstreams.map((u) => `${u}__*`) } } } : null,
         environments: Object.entries(raw.environments ?? {}).map(([name, env]: [string, any]) => ({ name, current: name === "dev", pools: (env.pools ?? []).map((id: string) => ({ id, description: null })) })),
@@ -478,6 +573,15 @@ Persona: ${persona.id}. ${persona.description}` : ""}
       access: { invoke, maintain, readInstructions },
     });
   }
+  if (m === "GET" && at("agents", "*", "personas", "*")) {
+    const agent = agents.get(p[2]!);
+    if (!agent || !canInvoke(agent, caller).allow) throw new HttpError(404, "not_found", "no such agent");
+    const list = runPersonas(agent);
+    const persona = list.find((x) => x.id === p[4]);
+    if (!persona) throw new HttpError(404, "not_found", `the agent "${agent.id}" has no run persona "${p[4]}"`);
+    return json({ agent: agent.id, id: persona.id, kind: "run", description: persona.description, default: list[0] === persona, inputSchema: persona.input, outputSchema: persona.output, limits: persona.limits, model: null, models: [], tools: {} });
+  }
+  if (p[1] === "runs") return runRoute(request, caller, p, url);
   if (m === "GET" && at("agents", "*", "access")) {
     const agent = agents.get(p[2]!);
     if (!agent) throw new HttpError(404, "not_found", `there is no agent "${p[2]}"`);
