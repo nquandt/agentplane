@@ -1,6 +1,11 @@
 /**
  * The OpenAPI document of the run API (platform ADR 0013, A5): `GET /v1/openapi.json`. The input and output schemas of each run persona are at
  * `GET /v1/agents/{id}/personas/{persona}`.
+ *
+ * With no sign-in, the document has only the paths and the shared shapes. A signed-in caller also gets, from the
+ * registry of now, each run persona that it may invoke: its input and output schemas and a typed run request as named
+ * components (`<agent>.<persona>.Input`, `.Output`, `.RunRequest`), and one path item
+ * `/v1/agents/<agent>/personas/<persona>` that describes the persona.
  */
 import { ERROR_CODES, FEATURES } from "./api.ts";
 import { RUN_STATUSES } from "./store.ts";
@@ -32,7 +37,66 @@ const identity = {
   ],
 };
 
-export function openApiDocument(version: string): Record<string, unknown> {
+/** A run persona as the OpenAPI document shows it. */
+export interface OpenApiPersona {
+  agent: string;
+  persona: string;
+  description: string;
+  /** The default run persona of the agent (a request with no `persona` runs it). */
+  default: boolean;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+}
+
+/** The prefix of the component names of a persona. Agent and persona IDs are `[a-z][a-z0-9-]*`: the name is unique and valid. */
+export const personaComponent = (agent: string, persona: string) => `${agent}.${persona}`;
+
+function personaParts(personas: readonly OpenApiPersona[]) {
+  const schemas: Record<string, unknown> = {};
+  const paths: Record<string, unknown> = {};
+  for (const entry of personas) {
+    const name = personaComponent(entry.agent, entry.persona);
+    schemas[`${name}.Input`] = entry.input;
+    schemas[`${name}.Output`] = entry.output;
+    schemas[`${name}.RunRequest`] = {
+      description: `POST /v1/runs for the run persona "${entry.persona}" of the agent "${entry.agent}".`,
+      allOf: [
+        ref("RunRequest"),
+        {
+          type: "object",
+          required: entry.default ? ["agent", "input"] : ["agent", "persona", "input"],
+          properties: { agent: { const: entry.agent }, persona: { const: entry.persona }, input: ref(`${name}.Input`) },
+        },
+      ],
+    };
+    paths[`/v1/agents/${entry.agent}/personas/${entry.persona}`] = {
+      get: {
+        operationId: `persona.${name}`,
+        summary: `The run persona "${entry.persona}" of the agent "${entry.agent}"${entry.default ? " (the default run persona)" : ""}.`,
+        description: `${entry.description}\n\nStart a run with POST /v1/runs and the body ${name}.RunRequest. The input is checked against ${name}.Input; result.output of the run is valid against ${name}.Output.`,
+        responses: {
+          "200": {
+            description: "The persona.",
+            content: {
+              "application/json": {
+                schema: { allOf: [ref("RunPersona"), { type: "object", properties: { inputSchema: ref(`${name}.Input`), outputSchema: ref(`${name}.Output`) } }] },
+              },
+            },
+          },
+          "404": { description: "No such agent or persona (or the caller may not invoke the agent)." },
+        },
+      },
+    };
+  }
+  return { schemas, paths };
+}
+
+/**
+ * The OpenAPI document. `personas`: the run personas to show (only those that the caller may invoke); none with no
+ * sign-in.
+ */
+export function openApiDocument(version: string, personas: readonly OpenApiPersona[] = []): Record<string, unknown> {
+  const extra = personaParts(personas);
   return {
     openapi: "3.1.0",
     info: {
@@ -59,9 +123,12 @@ export function openApiDocument(version: string): Record<string, unknown> {
           responses: { "200": { description: "The persona.", content: { "application/json": { schema: ref("RunPersona") } } }, "404": { description: "No such agent or persona." } },
         },
       },
+      ...extra.paths,
       "/v1/runs": {
         post: {
           summary: "Start a run.",
+          description:
+            "The body for a run persona is the component <agent>.<persona>.RunRequest. A signed-in caller gets these components for the run personas that it may invoke.",
           parameters: [{ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 255 } }],
           requestBody: { required: true, content: { "application/json": { schema: ref("RunRequest") } } },
           responses: {
@@ -209,6 +276,7 @@ export function openApiDocument(version: string): Record<string, unknown> {
             errors: { type: "array", items: { type: "string" } },
           },
         },
+        ...extra.schemas,
       },
     },
   };

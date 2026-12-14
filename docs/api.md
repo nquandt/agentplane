@@ -144,6 +144,7 @@ that a private conversation exists. A write with a `clientRequestId` that was us
 | `GET /config.json` (no sign-in) | | `{ auth: "entra" \| "dev", tenantId?, clientId?, scope?, devPeople? }` |
 | `GET /healthz` (no sign-in) | | `{ ok: true }` |
 | `GET /v1/version` (no sign-in) | | `{ version, api, requires: { sand: { version, api, questions } } }`. `api` is the version of this contract; a breaking change increments it. `questions`: the Sand version that the questions of the agent need. |
+| `GET /v1/openapi.json` (sign-in optional) | | The OpenAPI 3.1 document of the run API. With a token, also the schemas of each run persona that the caller may invoke ([runs.md](runs.md)). A token that is not valid: `401`. |
 | `GET /v1/me` | | `{ principal, name, groups, roles }` |
 | `GET /v1/people` | `?q=` | `{ people: Person[] }`: the people who signed in to Agent Plane before |
 | `GET /v1/agents` | | the agents that the caller may invoke (phase 0) |

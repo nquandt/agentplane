@@ -19,7 +19,7 @@
  *
  * Typed runs (docs/runs.md; problem+json errors), for people and services (`AgentPlane.Invoke`):
  * - `POST /v1/runs`, `GET /v1/runs/{id}` (`?wait=` at most 25 s), `POST /v1/runs/{id}/cancel`,
- *   `GET /v1/runs/{id}/artifacts/{name}`, `GET /v1/agents/{id}/personas/{persona}`, `GET /v1/openapi.json` (no sign-in)
+ *   `GET /v1/runs/{id}/artifacts/{name}`, `GET /v1/agents/{id}/personas/{persona}`, `GET /v1/openapi.json` (sign-in optional)
  *
  * Other GET paths: the web app (`web.ts`), when it is configured.
  *
@@ -32,7 +32,7 @@ import { createRunsApi, FEATURES as RUN_FEATURES, loadedRun, problem, runPersona
 import { handleRunTools } from "./runs/tools.ts";
 import { Webhooks, type WebhookCaller, type WebhookTokenSource } from "./runs/webhooks.ts";
 import { RunEngine, type SandboxCleanupMode } from "./runs/engine.ts";
-import { openApiDocument } from "./runs/openapi.ts";
+import { openApiDocument, type OpenApiPersona } from "./runs/openapi.ts";
 import type { RunStore } from "./runs/store.ts";
 import { z } from "zod";
 import { canInvoke, canMaintain, canRead, canWrite, type Decision } from "./access.ts";
@@ -306,6 +306,23 @@ function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller,
     },
     access: { invoke: decisionView(invoke), maintain: decisionView(maintain), readInstructions },
   };
+}
+
+/**
+ * The run personas of the OpenAPI document (A5): those of the agents that the caller may invoke (as `GET /v1/agents`),
+ * with the schemas of the registry of now. A persona whose schemas did not load is not shown.
+ */
+function openApiPersonas(registry: Registry, caller: Caller): OpenApiPersona[] {
+  const personas: OpenApiPersona[] = [];
+  for (const agent of registry.agents.values()) {
+    if (!canInvoke(registry, agent.id, caller).allow) continue;
+    agent.runPersonas.forEach((persona, index) => {
+      const loaded = registry.runs.get(instructionsKey(agent.id, persona.id));
+      if (!loaded) return;
+      personas.push({ agent: agent.id, persona: persona.id, description: persona.description, default: index === 0, input: loaded.input, output: loaded.output });
+    });
+  }
+  return personas;
 }
 
 function decisionView(decision: Decision) {
@@ -977,7 +994,17 @@ export function createApi(options: ApiOptions): Api {
     }
     if (url.pathname === "/v1/openapi.json") {
       if (!get) return error(405, "method_not_allowed", "use GET");
-      return json(openApiDocument(options.version ?? "dev"));
+      // No sign-in: the paths and the shared shapes. A token: also the run personas that the caller may invoke (A5).
+      // A token that is not valid is a 401 (not the smaller document), so that the caller sees why.
+      let reader: Caller;
+      try {
+        reader = await options.authenticate(request);
+      } catch (cause) {
+        if (!(cause instanceof AuthError)) throw cause;
+        if (!request.headers.has("authorization")) return json(openApiDocument(options.version ?? "dev"));
+        return error(401, "unauthenticated", `${cause.message}. Send no token to get the document without the run personas.`);
+      }
+      return json(openApiDocument(options.version ?? "dev", openApiPersonas(options.registry(), reader)));
     }
 
     const runPath = parts[1] === "runs";
