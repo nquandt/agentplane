@@ -3,7 +3,8 @@
 //
 //   node scripts/e2e-run-form.mjs          BASE_URL changes the address (default http://127.0.0.1:8080)
 //
-// It needs Chromium for Playwright (npx playwright install chromium). CI does not run it: the job has no browser.
+// It needs Chromium for Playwright (npx playwright install chromium). CI installs it with --with-deps and
+// runs the test against the mock server.
 // It waits on the page (Playwright's locators), never on a timer.
 import { chromium } from "playwright";
 import { readFileSync } from "node:fs";
