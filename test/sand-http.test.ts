@@ -20,6 +20,8 @@ const receipts = new Map<string, any>();
 const items: { item: any; firstSeq: number; lastSeq: number; promptId: string | null }[] = [];
 const prompts: { id: string; author: string; content: string; status: string; createdAt: string; clientRequestId: string }[] = [];
 let refuse: number | null = null;
+/** The requests of the session (Sand E2); null: a Sand before 0.33.0 (no such path). */
+let requests: { id: string; promptId: string | null; request: any; status: string; createdAt: string; resolvedAt: string | null }[] | null = null;
 /** Sand's `error.code` of a refusal. */
 let refuseCode = "forbidden";
 
@@ -84,6 +86,20 @@ const server = Bun.serve({
         }
         return Response.json({ prompt }, { status: 202 });
       }
+      if (parts[3] === "requests" && requests && request.method === "GET" && parts.length === 4) {
+        const status = url.searchParams.get("status");
+        return Response.json({ requests: requests.filter((entry) => !status || entry.status === status) });
+      }
+      if (parts[3] === "requests" && requests && request.method === "POST" && parts.length === 5) {
+        // Sand does not decode the request ID of the path.
+        const open = requests.find((entry) => entry.id === parts[4] && entry.status === "open");
+        if (!open) return Response.json({ error: { code: "conflict", message: "the request is not open" } }, { status: 409 });
+        const body = JSON.parse(text);
+        const value = body.resolution.values?.[0]?.[0];
+        if (!open.request.options.includes(value)) return Response.json({ error: { code: "invalid_answer", message: `"${value}" is not an option for question 1` } }, { status: 400 });
+        open.status = "resolved";
+        return Response.json({ resolved: open.id, delivered: true });
+      }
       if (parts[3] === "interrupt" && request.method === "POST") {
         const processing = prompts.find((prompt) => prompt.status === "processing");
         if (!processing) return Response.json({ error: { code: "no_bridge", message: "there is no processing prompt to interrupt without a connected bridge" } }, { status: 409 });
@@ -115,6 +131,7 @@ beforeEach(() => {
   seq = 0;
   refuse = null;
   refuseCode = "forbidden";
+  requests = null;
   client = new HttpSandClient({ baseUrl: `http://127.0.0.1:${server.port}/`, token: async () => "test-token", model: "anthropic/claude-x" });
 });
 
@@ -255,7 +272,8 @@ describe("the chat API on HttpSandClient", () => {
     expect(created.status).toBe(201);
     const { conversation } = (await created.json()) as any;
     expect(seen.find((entry) => entry.path === "/v1/sessions")!.body.labels).toEqual({ "agentplane.agent": "lab", "agentplane.kind": "chat", "agentplane.persona": "reviewer" });
-    expect(seen.find((entry) => entry.path === "/v1/sessions")!.body.questions).toEqual({ route: "off" });
+    // Agent Plane is the parent of the agent's questions in a chat (Sand E6).
+    expect(seen.find((entry) => entry.path === "/v1/sessions")!.body.questions).toEqual({ route: "parent" });
     finish(prompts[0]!.id, "There are **12**.");
 
     const read = await api(new Request(`http://local/v1/conversations/${conversation.id}/messages?wait=2`, { headers }));
@@ -269,6 +287,44 @@ describe("the chat API on HttpSandClient", () => {
     expect(page.cursor).toBe(seq);
     // Every call names the owner; the reads name the reader.
     expect(seen.every((entry) => entry.headers["x-sand-owner"] === "agent:lab-dev" && entry.headers["x-sand-actor"] === ADA)).toBe(true);
+  });
+
+  test("questions: the open requests of Sand, the answer as the agent host with the person as actor, Sand's refusals", async () => {
+    const store = new ConversationStore();
+    const api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand: client, environment: "dev" } });
+    const headers = { "x-agentplane-principal": ADA, "x-agentplane-name": "Ada Lab", "x-agentplane-groups": LAB_TEAM, "content-type": "application/json" };
+    const created = await api(new Request("http://local/v1/chats", { method: "POST", headers, body: JSON.stringify({ agentId: "lab", content: "Stock?", clientRequestId: "c1" }) }));
+    const { conversation } = (await created.json()) as any;
+    const questions = async () => ((await (await api(new Request(`http://local/v1/conversations/${conversation.id}/questions`, { headers }))).json()) as any).questions;
+    // A Sand before 0.33.0 has no list of requests: no questions, and the chat works as before.
+    expect(await questions()).toEqual([]);
+    requests = [
+      {
+        id: "toolu_1",
+        promptId: prompts[0]!.id,
+        request: { id: "toolu_1", kind: "choice", title: "Which site?", options: ["north", "south"] },
+        status: "open",
+        createdAt: "2026-12-13T10:00:00.000Z",
+        resolvedAt: null,
+      },
+    ];
+    expect(await questions()).toMatchObject([{ id: "toolu_1", kind: "choice", title: "Which site?", options: ["north", "south"], turn: prompts[0]!.id }]);
+    expect(seen.at(-1)).toMatchObject({ method: "GET", path: "/v1/sessions/ses_1/requests?status=open" });
+    const answer = (values: string[][], clientRequestId: string) =>
+      api(new Request(`http://local/v1/conversations/${conversation.id}/questions/toolu_1`, { method: "POST", headers, body: JSON.stringify({ values, clientRequestId }) }));
+    const bad = await answer([["east"]], "a1");
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as any).error).toEqual({ code: "invalid_answer", message: '"east" is not an option for question 1. Change the answer and send it again.' });
+    const good = await answer([["north"]], "a2");
+    expect(good.status).toBe(200);
+    expect(await good.json()).toEqual({ answered: "toolu_1", delivered: true, parked: false });
+    const post = seen.findLast((entry) => entry.method === "POST" && entry.path === "/v1/sessions/ses_1/requests/toolu_1")!;
+    expect(post.body).toMatchObject({ resolution: { type: "answer", values: [["north"]] } });
+    expect(post.body.clientRequestId).toMatch(/^ap-[0-9a-f]{32}$/);
+    expect(post.headers).toMatchObject({ "x-sand-owner": "agent:lab-dev", "x-sand-actor": ADA });
+    const again = await answer([["south"]], "a3");
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as any).error.code).toBe("not_open");
   });
 
   test("a Sand refusal is a 502", async () => {

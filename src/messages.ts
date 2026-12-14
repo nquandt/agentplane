@@ -55,21 +55,28 @@ export interface Turn {
   /**
    * - `starting`: a prompt waits and Sand's session is not running yet (the sandbox starts).
    * - `working`: the agent works on a prompt.
+   * - `input`: the agent waits for the answer to its question (`questions` of the messages answer; Sand E6).
    * - `idle`: no prompt is open. `failed`: the last prompt failed. `stopped`: a member stopped the last turn.
    */
-  phase: "idle" | "starting" | "working" | "failed" | "stopped";
+  phase: "idle" | "starting" | "working" | "input" | "failed" | "stopped";
   /** The open or last prompt (Sand prompt ID); null when there is none. */
   promptId: string | null;
   /** Why the last turn failed, from Sand (at most 2048 characters). */
   error: string | null;
   /** Who stopped the last turn (`stopped`). */
   stoppedBy: string | null;
+  /** `input`: Sand parked the session (E8a): its sandbox is stopped, and the answer starts it again. */
+  parked?: true;
 }
 
 const ERROR_CHARS = 2048;
 
-export function turnState(transcript: SandTranscript, stopped: ReadonlyMap<string, string>, lastPromptId: string | null): Turn {
+export function turnState(transcript: SandTranscript, stopped: ReadonlyMap<string, string>, lastPromptId: string | null, waiting = false): Turn {
   const processing = transcript.open.find((prompt) => prompt.status === "processing");
+  if (transcript.open.length > 0 && waiting) {
+    // A parked session is `paused` in Sand: the agent waits for an answer, the sandbox does not start.
+    return { phase: "input", promptId: (processing ?? transcript.open[0]!).id, error: null, stoppedBy: null, ...(transcript.parked ? { parked: true as const } : {}) };
+  }
   if (transcript.open.length > 0) {
     const sandboxStarting = ["starting", "moving", "paused"].includes(transcript.sessionStatus);
     return { phase: processing && !sandboxStarting ? "working" : "starting", promptId: (processing ?? transcript.open[0]!).id, error: null, stoppedBy: null };

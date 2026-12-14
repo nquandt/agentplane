@@ -352,7 +352,8 @@ are due.
 
 1. `queued`: the row is stored. Agent Plane makes a Sand session (a new sandbox, the agent's identity, the labels
    `agentplane.agent`, `agentplane.kind=run`, `agentplane.persona`, `agentplane.run`, `agentplane.correlation-id`,
-   `agentplane.meta.<key>`) and sends the prompt: the input as JSON. Each call has a stable `clientRequestId`, so a
+   `agentplane.meta.<key>`; `questions: { route: "off" }`: the agent has no `ask` tool, decides, and says its choice)
+   and sends the prompt: the input as JSON. Each call has a stable `clientRequestId`, so a
    crash between the steps is mended at the next read. When Sand is down (5xx, 429) the run stays `queued`.
 2. `running`: the agent sets its outputs (above). At the end of each turn Agent Plane checks them: complete is
    `succeeded`; else a hint, until the cap; then `failed` with `no_output` or `output_invalid`. Without output tools,

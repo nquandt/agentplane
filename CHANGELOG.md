@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Feature (Sand E6, route `parent`): the agent of a chat or a thread can ask a question. Each Sand session of a chat
+  or a thread sets `questions: { route: "parent" }` (a run keeps `off`). The messages answer has `questions` (the
+  open questions of the agent, from Sand's `GET /v1/sessions/<id>/requests?status=open`) and `turn.phase: "input"`;
+  `GET /v1/conversations/{id}/questions` lists them, and `POST /v1/conversations/{id}/questions/{question}` sends the
+  answer of a person who can write (Sand checks it: `400 invalid_answer`; `409 not_open` when it is not open). A parked
+  session shows `turn.parked: true` ("waiting for your answer") and the answer starts it again. The web app shows the
+  question with a form. `FakeSand` has `ask`, `cancelRequest`, `park`, and Sand's check of an answer; a prompt with
+  "ask me" makes the fake agent ask (a local run). Needs Sand 0.33.0 or later (`requires.sand.questions`); an older
+  Sand shows no questions. docs/api.md, "Questions of the agent".
 - Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
 - Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
   lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to
