@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Feature (Sand E6, route `parent`): the agent of a chat or a thread can ask a question. Each Sand session of a chat
+  or a thread sets `questions: { route: "parent" }` (a run keeps `off`). The messages answer has `questions` (the
+  open questions of the agent, from Sand's `GET /v1/sessions/<id>/requests?status=open`) and `turn.phase: "input"`;
+  `GET /v1/conversations/{id}/questions` lists them, and `POST /v1/conversations/{id}/questions/{question}` sends the
+  answer of a person who can write (Sand checks it: `400 invalid_answer`; `409 not_open` when it is not open). A parked
+  session shows `turn.parked: true` ("waiting for your answer") and the answer starts it again. The web app shows the
+  question with a form. `FakeSand` has `ask`, `cancelRequest`, `park`, and Sand's check of an answer; a prompt with
+  "ask me" makes the fake agent ask (a local run). Needs Sand 0.33.0 or later (`requires.sand.questions`); an older
+  Sand shows no questions. docs/api.md, "Questions of the agent".
 - Fix (web app): a path that the app does not know shows "This page does not exist" with links to the chats, the rooms
   and the agents (before: a bare "Not Found"). A room that does not exist, or where the person can invoke no agent,
   shows "This room is not available" (before: an empty channel, a composer, and the raw error).

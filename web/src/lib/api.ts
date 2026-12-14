@@ -12,6 +12,7 @@ import type {
   Message,
   Person,
   Principal,
+  Question,
   Room,
 } from "./types.ts";
 
@@ -50,6 +51,8 @@ export interface MessagesPage {
   activity?: Activity[];
   /** The state of the agent's turn: starting, working, failed (with Sand's error), stopped. */
   turn?: Turn;
+  /** The agent's open questions (all of them, not only the new ones). */
+  questions?: Question[];
   cursor: number;
   conversation: Conversation;
 }
@@ -80,6 +83,8 @@ export const api = {
     call<MessagesPage>("GET", `/v1/conversations/${enc(id)}/messages?after=${after}&wait=${wait}`, undefined, signal),
   send: (id: string, content: string, clientRequestId: string) =>
     call<{ message: Message; created: boolean }>("POST", `/v1/conversations/${enc(id)}/messages`, { content, clientRequestId }),
+  answer: (id: string, questionId: string, body: { clientRequestId: string; values?: string[][]; fields?: Record<string, string | string[]> }) =>
+    call<{ answered: string; delivered: boolean; parked: boolean }>("POST", `/v1/conversations/${enc(id)}/questions/${enc(questionId)}`, body),
   interrupt: (id: string, clientRequestId: string) =>
     call<{ interrupted: true; promptId: string }>("POST", `/v1/conversations/${enc(id)}/interrupt`, { clientRequestId }),
 };
