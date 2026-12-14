@@ -1,6 +1,6 @@
 /**
- * The conversation store (open decision AP-3: SQLite first, bun:sqlite on one instance; Postgres before more than one
- * replica).
+ * The conversation store (decision AP-3, 2026-12-14: SQLite only, bun:sqlite on one instance. No move to Postgres.
+ * More than one replica is not planned; see nquandt/sqliteless for the one-writer patterns).
  *
  * One copy of each record: the store keeps the conversations, their members and actors, the people who signed in,
  * and references to Sand. It keeps no agent output and no message text of a chat; those are in Sand's transcript. An
