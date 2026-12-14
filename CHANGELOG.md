@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix (web app): a path that the app does not know shows "This page does not exist" with links to the chats, the rooms
+  and the agents (before: a bare "Not Found"). A room that does not exist, or where the person can invoke no agent,
+  shows "This room is not available" (before: an empty channel, a composer, and the raw error).
 - Chore: `.gitignore` has local SQLite stores (`*.db`, `-shm`, `-wal`) and `.claude/`, as the sibling repositories.
 - Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
   lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to
