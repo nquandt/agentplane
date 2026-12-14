@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Updates: jose 6.3.1; web: @azure/msal-browser 5.31.2, @tanstack/react-router 1.171.0, dompurify 3.5.1,
+  lucide-react 1.91.0, marked 18.4.1, playwright 1.66.0, vite 8.4.2. The Footing contract in `vendor/footing` moves to
+  nquandt/footing `63df286`: its `identity` takes `on-behalf-of` with `subject`, and `FEATURES` has
+  `identity.on-behalf-of` (what Agent Plane 0.10.0 does). The conformance suite passes.
+
 ## 0.10.1
 
 - Change (platform ADR 0016): the image is in the GitHub Container Registry, `ghcr.io/nquandt/agentplane:<tag>`, pushed

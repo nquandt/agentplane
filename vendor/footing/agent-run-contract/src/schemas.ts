@@ -47,10 +47,18 @@ export const RunLimitsRequest = z
 export type RunLimitsRequest = z.infer<typeof RunLimitsRequest>;
 
 /**
- * The run's owner. Agent Plane runs an agent's work only (`service`); any other mode is `unsupported_feature`. A
- * person's work (on-behalf-of) is a Sand service caller, outside this contract for now (platform ADR 0013 R-7).
+ * The run's owner: whose work it is, so whose inference pays and whose Git login and pull requests the run uses.
+ * `service`: the agent's own work (the Judge). `on-behalf-of`: a person's work (a Draft an engineer starts; Footing
+ * ADR-0018, amendment 2026-12-11); `subject` is the person's Entra object id, and the host runs it in that person's
+ * Sand context. A host that does not list the feature `identity.on-behalf-of` refuses it with `unsupported_feature`
+ * (Agent Plane today: platform ADR 0013 R-7). A team agent's work is a later mode of this union.
  */
-export const Identity = z.object({ mode: z.literal("service") }).strict();
+export const OWNER_MODES = ["service", "on-behalf-of"] as const;
+export type OwnerMode = (typeof OWNER_MODES)[number];
+export const Identity = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("service") }).strict(),
+  z.object({ mode: z.literal("on-behalf-of"), subject: z.string().min(1).max(128) }).strict(),
+]);
 export type Identity = z.infer<typeof Identity>;
 
 /**
@@ -100,8 +108,9 @@ export type ParsedAgentRunRequest = z.output<typeof AgentRunRequest>;
 /**
  * Reads a request body as Agent Plane does (`readBody`): the old fields first (`prompt` → `invalid_request`;
  * `skills`, `output`, `workspace`, `connections`, `mcpServers` → `unsupported_feature`), then the strict schema
- * (`invalid_request` with `errors`), then `identity.mode` other than `service` → `unsupported_feature`. The input is
- * checked later, against the persona's input schema.
+ * (`invalid_request` with `errors`), then an `identity.mode` this contract does not know → `unsupported_feature`. A
+ * host refuses `on-behalf-of` itself when it does not list `identity.on-behalf-of`. The input is checked later,
+ * against the persona's input schema.
  */
 export function parseRunRequest(data: unknown): ParsedAgentRunRequest {
   if (data && typeof data === "object" && !Array.isArray(data)) {
@@ -118,10 +127,15 @@ export function parseRunRequest(data: unknown): ParsedAgentRunRequest {
       if (record[field] !== undefined) throw new AgentRunError("unsupported_feature", `"${field}" is not supported`);
     }
     const identity = record.identity as { mode?: unknown } | undefined;
-    if (identity && typeof identity === "object" && identity.mode !== undefined && identity.mode !== "service") {
+    if (
+      identity &&
+      typeof identity === "object" &&
+      identity.mode !== undefined &&
+      !(OWNER_MODES as readonly unknown[]).includes(identity.mode)
+    ) {
       throw new AgentRunError(
         "unsupported_feature",
-        `identity.mode "${String(identity.mode)}": a run is an agent's work only (mode "service")`,
+        `identity.mode "${String(identity.mode)}": the owner is "service" or "on-behalf-of"`,
       );
     }
   }
@@ -194,7 +208,7 @@ export const AgentRun = z.looseObject({
   status: RunStatus,
   requestedBy: z.string().optional(),
   correlationId: z.string().optional(),
-  identity: z.looseObject({ mode: z.string() }).default({ mode: "service" }),
+  identity: z.looseObject({ mode: z.string(), subject: z.string().optional() }).default({ mode: "service" }),
   metadata: z.record(z.string(), z.string()).default({}),
   /** The input as sent. */
   input: z.unknown(),
@@ -230,6 +244,7 @@ export const FEATURES = [
   "output.schema",
   "output.partial",
   "identity.service",
+  "identity.on-behalf-of",
   "wait",
   "callback",
   "resume",
