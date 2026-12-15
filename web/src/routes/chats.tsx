@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useParams } from "@tanstack/react-router";
 import { MessageSquare, Search, SquarePen } from "lucide-react";
 import { useApp } from "@/components/app-context.tsx";
 import { ConversationView } from "@/components/conversation.tsx";
 import { AgentAvatar, Button, Empty, ErrorNote, IconButton, cx } from "@/components/ui.tsx";
-import { api } from "@/lib/api.ts";
 import { shortTime } from "@/lib/format.ts";
-import { personName, rememberPeople, useIdentity, useLoad } from "@/lib/hooks.ts";
+import { personName, useIdentity } from "@/lib/hooks.ts";
+import { chatsQuery } from "@/lib/queries.ts";
 import type { Conversation } from "@/lib/types.ts";
 
 export function ChatsLayout() {
@@ -33,11 +34,7 @@ function otherPeople(c: Conversation, me: string | null): string {
 function ChatList({ selected }: { selected?: string }) {
   const { agentName, openNewChat } = useApp();
   const me = useIdentity();
-  const chats = useLoad(async () => {
-    const list = await api.chats();
-    for (const c of list) rememberPeople(c.members);
-    return list;
-  }, [], 5000);
+  const chats = useQuery(chatsQuery());
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -69,7 +66,7 @@ function ChatList({ selected }: { selected?: string }) {
       <div className="px-4 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-fg-3">Recent</div>
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2" data-testid="chat-list">
         <div className="px-2"><ErrorNote error={chats.error} /></div>
-        {chats.data === null && !chats.error && [0, 1, 2].map((i) => <div key={i} className="m-2 h-12 animate-pulse rounded-md bg-hover" />)}
+        {chats.data === undefined && !chats.error && [0, 1, 2].map((i) => <div key={i} className="m-2 h-12 animate-pulse rounded-md bg-hover" />)}
         {chats.data?.length === 0 && (
           <div className="flex flex-col items-center gap-3 px-6 py-10 text-center text-[13px] text-fg-2">
             No chats yet.

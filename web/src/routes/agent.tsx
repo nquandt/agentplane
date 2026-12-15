@@ -1,22 +1,20 @@
 import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, CircleCheck, CircleSlash, FlaskConical, KeyRound, MessageSquarePlus, Server, SearchX, UserRound, UsersRound, Wrench } from "lucide-react";
 import { useApp } from "@/components/app-context.tsx";
 import { RunBench } from "@/components/run-form.tsx";
 import { AgentAvatar, Button, Empty, ErrorNote, PersonAvatar, VisibilityBadge, cx } from "@/components/ui.tsx";
-import { ApiError, api } from "@/lib/api.ts";
+import { ApiError } from "@/lib/api.ts";
 import { teamLabel } from "@/lib/format.ts";
-import { personName, rememberPeople, useLoad } from "@/lib/hooks.ts";
+import { personName } from "@/lib/hooks.ts";
+import { agentQuery } from "@/lib/queries.ts";
 import type { AgentDetail, AgentDetailAnswer, PrincipalList } from "@/lib/types.ts";
 
 /** `/agents/:id`: who the agent is, who may use it, its personas, its tools and where it runs. */
 export function AgentPage() {
   const { id } = useParams({ strict: false }) as { id: string };
-  const page = useLoad(async () => {
-    const answer = await api.agent(id);
-    rememberPeople([...answer.agent.sponsors, ...answer.agent.maintainers.people, ...answer.agent.invoke.people]);
-    return answer;
-  }, [id], 60_000);
+  const page = useQuery(agentQuery(id));
 
   if (page.error instanceof ApiError && page.error.status === 404) {
     return (

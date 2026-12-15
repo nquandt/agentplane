@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QuestionCard } from "../components/question-card.tsx";
@@ -69,7 +70,12 @@ describe("the answer form of a question", () => {
 describe("the question card", () => {
   const render = (canAnswer: boolean, parked = false) =>
     renderToStaticMarkup(
-      createElement(QuestionCard, { conversationId: "c1", question: { ...base, options: ["north", "south"] }, agentId: "lab", agentDisplay: "Lab", canAnswer, parked, onAnswered: () => {} }),
+      // The card answers with a mutation of the query cache: it needs a QueryClient.
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(QuestionCard, { conversationId: "c1", question: { ...base, options: ["north", "south"] }, agentId: "lab", agentDisplay: "Lab", canAnswer, parked }),
+      ),
     );
 
   test("shows the question, the options and the send button", () => {

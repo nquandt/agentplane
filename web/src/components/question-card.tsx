@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
-import { api, newRequestId } from "@/lib/api.ts";
+import { newRequestId } from "@/lib/api.ts";
+import { useAnswerQuestion } from "@/lib/queries.ts";
 import { answerBody, answerParts, initialState, missingPart, type AnswerPart, type PartState } from "@/lib/questions.ts";
 import type { Question } from "@/lib/types.ts";
 import { AgentAvatar, cx } from "./ui.tsx";
@@ -16,7 +17,6 @@ export function QuestionCard({
   agentDisplay,
   canAnswer,
   parked,
-  onAnswered,
 }: {
   conversationId: string;
   question: Question;
@@ -24,11 +24,11 @@ export function QuestionCard({
   agentDisplay: string;
   canAnswer: boolean;
   parked: boolean;
-  onAnswered: (questionId: string) => void;
 }) {
   const parts = useMemo(() => answerParts(question), [question]);
   const [state, setState] = useState<Record<string, PartState>>(() => initialState(parts));
-  const [sending, setSending] = useState(false);
+  const answer = useAnswerQuestion(conversationId);
+  const sending = answer.isPending;
   const [error, setError] = useState<string | null>(null);
   // One request ID for each answer that the person sends: a retry of the same answer gets the first result.
   const [requestId, setRequestId] = useState(newRequestId);
@@ -45,15 +45,12 @@ export function QuestionCard({
       setError(`Give an answer to "${missing.label}".`);
       return;
     }
-    setSending(true);
     setError(null);
     try {
-      await api.answer(conversationId, question.id, answerBody(question, parts, state, requestId));
-      onAnswered(question.id);
+      // On success the card leaves the cache's timeline (queries.ts, useAnswerQuestion).
+      await answer.mutateAsync({ questionId: question.id, body: answerBody(question, parts, state, requestId) });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
     }
   };
 

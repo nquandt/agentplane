@@ -1,25 +1,23 @@
 import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Plus, Search } from "lucide-react";
-import { api } from "@/lib/api.ts";
-import { personName, rememberPeople } from "@/lib/hooks.ts";
+import { personName } from "@/lib/hooks.ts";
+import { peopleQuery } from "@/lib/queries.ts";
 import type { Person, Principal } from "@/lib/types.ts";
 import { PersonAvatar, cx, inputClass } from "./ui.tsx";
 
 /** Searches `GET /v1/people` and lists the people who are not in `exclude`. */
 export function PeopleSearch({ exclude, onPick, busy }: { exclude: Principal[]; onPick: (person: Person) => void; busy?: Principal | null }) {
   const [q, setQ] = useState("");
-  const [people, setPeople] = useState<Person[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The search waits 150 ms after the last key; the list before stays until the new one comes.
+  const [search, setSearch] = useState("");
   useEffect(() => {
-    let live = true;
-    const timer = setTimeout(() => {
-      api.people(q.trim()).then(
-        (list) => { if (live) { rememberPeople(list); setPeople(list); setError(null); } },
-        (err: Error) => { if (live) setError(err.message); },
-      );
-    }, 150);
-    return () => { live = false; clearTimeout(timer); };
+    const timer = setTimeout(() => setSearch(q.trim()), 150);
+    return () => clearTimeout(timer);
   }, [q]);
+  const found = useQuery({ ...peopleQuery(search), placeholderData: keepPreviousData });
+  const people: Person[] | null = found.data ?? null;
+  const error = found.error?.message ?? null;
   const shown = (people ?? []).filter((p) => !exclude.includes(p.principal));
   return (
     <div className="space-y-2">

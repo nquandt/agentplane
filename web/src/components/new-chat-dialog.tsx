@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Send, X } from "lucide-react";
-import { api, newRequestId } from "@/lib/api.ts";
-import { personName, refreshLists, useIdentity } from "@/lib/hooks.ts";
+import { newRequestId } from "@/lib/api.ts";
+import { personName, useIdentity } from "@/lib/hooks.ts";
+import { useCreateChat } from "@/lib/queries.ts";
 import type { Person } from "@/lib/types.ts";
 import { chatPersonas } from "@/lib/types.ts";
 import { useApp } from "./app-context.tsx";
@@ -19,7 +20,8 @@ export function NewChatDialog({ initialAgentId, initialPersona, onClose, onCreat
   const [members, setMembers] = useState<Person[]>([]);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
-  const [busy, setBusy] = useState(false);
+  const createChat = useCreateChat();
+  const busy = createChat.isPending || createChat.isSuccess;
   const [error, setError] = useState<string | null>(null);
   // One ID for this dialog: a retry after a network error does not make a second chat.
   const [requestId] = useState(newRequestId);
@@ -27,10 +29,10 @@ export function NewChatDialog({ initialAgentId, initialPersona, onClose, onCreat
 
   const submit = async () => {
     if (!agentId || !content.trim()) return;
-    setBusy(true);
     setError(null);
     try {
-      const { conversation } = await api.createChat({
+      // The new chat goes into the chat list of the cache (queries.ts, useCreateChat).
+      const { conversation } = await createChat.mutateAsync({
         agentId,
         content: content.trim(),
         clientRequestId: requestId,
@@ -38,11 +40,9 @@ export function NewChatDialog({ initialAgentId, initialPersona, onClose, onCreat
         ...(persona ? { persona } : {}),
         ...(title.trim() ? { title: title.trim() } : {}),
       });
-      refreshLists();
       onCreated(conversation.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      setBusy(false);
     }
   };
 

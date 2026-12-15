@@ -1,23 +1,24 @@
 import { useState } from "react";
 import { UserMinus } from "lucide-react";
-import { api } from "@/lib/api.ts";
-import { personName, refreshLists, useIdentity } from "@/lib/hooks.ts";
-import type { Conversation } from "@/lib/types.ts";
+import { personName, useIdentity } from "@/lib/hooks.ts";
+import { useMemberChange } from "@/lib/queries.ts";
+import type { Conversation, Person, Principal } from "@/lib/types.ts";
 import { useApp } from "./app-context.tsx";
 import { PeopleSearch } from "./people-picker.tsx";
 import { AgentAvatar, Button, Dialog, ErrorNote, PersonAvatar } from "./ui.tsx";
 
-/** The members of a chat. A member adds people; a member removes self; the creator removes anyone. */
+/**
+ * The members of a chat. A member adds people; a member removes self; the creator removes anyone. A change shows at
+ * once (in this dialog, the conversation and the chat list) and goes back when the server refuses it.
+ */
 export function MembersDialog({
   conversation,
   canManage,
   onClose,
-  onChange,
 }: {
   conversation: Conversation;
   canManage: boolean;
   onClose: () => void;
-  onChange: (c: Conversation) => void;
 }) {
   const me = useIdentity();
   const { agentName } = useApp();
@@ -25,13 +26,13 @@ export function MembersDialog({
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const iAmCreator = conversation.createdBy.principal === me.principal;
+  const change = useMemberChange(conversation, me.principal);
 
-  const run = async (principal: string, action: () => Promise<Conversation>) => {
+  const run = async (principal: string, vars: { add?: Person; remove?: Principal }) => {
     setBusy(principal);
     setError(null);
     try {
-      onChange(await action());
-      refreshLists();
+      await change.mutateAsync(vars);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -64,7 +65,7 @@ export function MembersDialog({
                     variant="danger"
                     className="h-7 px-2 opacity-70 group-hover:opacity-100"
                     disabled={busy === m.principal}
-                    onClick={() => void run(m.principal, () => api.removeMember(conversation.id, m.principal))}
+                    onClick={() => void run(m.principal, { remove: m.principal })}
                     aria-label={isMe ? "Leave the chat" : `Remove ${personName(m)}`}
                   >
                     <UserMinus className="size-3.5" /> {isMe ? "Leave" : "Remove"}
@@ -82,7 +83,7 @@ export function MembersDialog({
               <PeopleSearch
                 exclude={conversation.members.map((m) => m.principal)}
                 busy={busy}
-                onPick={(p) => void run(p.principal, () => api.addMember(conversation.id, p.principal))}
+                onPick={(p) => void run(p.principal, { add: p })}
               />
               <div className="text-[11px] text-fg-3">A new member must be able to invoke {agentName(conversation.agentId)}.</div>
             </div>
