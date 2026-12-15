@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.2
+
 - Web: when the silent token request fails because the hidden MSAL iframe timed out (`timed_out`: the 24-hour SPA
   refresh token expired and the browser blocks third-party cookies), the app signs in again with a redirect. Before, the
   chat list showed the MSAL error. A guard allows one redirect a minute, so a redirect that does not help cannot loop.
