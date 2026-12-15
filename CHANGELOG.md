@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.12.0
+
+Needs Sand 0.37.0 or later for a run persona with `tools.mcp`. Before the first deploy the owner runs the `--base-only` step below.
+
 - CI: run the Playwright run-form test against the built web app and mock server on Chromium.
 - Store: SQLite moves from Azure Files to local WAL storage. Litestream replicates the file to Blob Storage; a Blob lease selects one writer. The write gate, last sync with `litestream sync -wait` and handover record protect revision stops. A refused write gets 503 with `Retry-After`. The agent registry stays on the file share.
   Upgrade: the owner runs `bun scripts/deploy.ts --config <profile> --base-only` once to create the private Blob container, then deploys the new image. If Blob has no replica, the first writer imports `/data/agentplane.db` after `PRAGMA integrity_check`. Keep the old file until a later start restores from Blob and the data is verified; then delete it by hand. Do not roll back to a version that writes to the share after new writes reach Blob.
