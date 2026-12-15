@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.13.3
+
+- The image uses Bun 1.4.5, and CI and the release workflow test with the same Bun. TypeScript 7 checks the code.
+  No change to the API or the web app.
+
 ## 0.13.2
 
 - Web: when the silent token request fails because the hidden MSAL iframe timed out (`timed_out`: the 24-hour SPA
