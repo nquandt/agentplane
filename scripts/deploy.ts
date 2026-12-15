@@ -72,9 +72,11 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Reads a profile. A missing required field, an unknown field, an empty value or a value that is not valid is refused
- * with a message that names the field.
+ * with a message that names the field. A profile without store takes store.url from AGENTPLANE_STORE_URL of env (the
+ * release workflow's secret: a public or unreadable profile then does not name the host); the profile field wins, and
+ * the same checks apply.
  */
-export function readProfile(profile: unknown): Profile {
+export function readProfile(profile: unknown, env: Record<string, string | undefined> = {}): Profile {
   if (profile === undefined) {
     throw new Error(`a profile is required: --config <file> (JSON; examples/deploy-profile.json). It needs ${REQUIRED_FIELDS.join(", ")}`);
   }
@@ -93,6 +95,14 @@ export function readProfile(profile: unknown): Profile {
     }
     if (typeof value !== "string" || value === "") throw new Error(`the profile field "${key}" must be a string that is not empty`);
     result[key] = value;
+  }
+  const envUrl = env.AGENTPLANE_STORE_URL?.trim();
+  if (result.store === undefined && envUrl) {
+    try {
+      result.store = { url: readStore({ url: envUrl }) };
+    } catch (error) {
+      throw new Error(`AGENTPLANE_STORE_URL: ${(error as Error).message}`);
+    }
   }
   const missing = REQUIRED_FIELDS.filter((key) => result[key] === undefined);
   if (missing.length > 0) throw new Error(`the profile has no ${missing.map((key) => `"${key}"`).join(", ")} (required; examples/deploy-profile.json)`);
@@ -349,7 +359,10 @@ const az = (args: string[], options?: { allowFailure?: boolean }) => run(["az", 
 
 async function main(argv: string[]): Promise<number> {
   const options = parseArgs(argv);
-  const profile = readProfile(options.config ? await Bun.file(options.config).json() : undefined);
+  const raw: unknown = options.config ? await Bun.file(options.config).json() : undefined;
+  const profile = readProfile(raw, process.env);
+  // A URL from AGENTPLANE_STORE_URL (a secret) is not printed.
+  const storeFromEnv = profile.store !== undefined && (raw as { store?: unknown }).store === undefined;
   const webhooks = options.baseOnly ? undefined : webhookSettings(profile, process.env);
   let store: { url: string; token: string } | null;
   try {
@@ -376,7 +389,7 @@ async function main(argv: string[]): Promise<number> {
 
   console.log(`deploy: ${options.baseOnly ? "base resources" : `app ${tag}`} in ${profile.resourceGroup} (storage ${names.storage})`);
   if (statusOn) console.log(`deploy: platform status on (dashboard IDs: ${statusOn.ids})`);
-  if (store) console.log(`deploy: the store is sqliteless at ${store.url} (the token is a secret of the app); the storage account and the share stay (the registry; a rollback)`);
+  if (store) console.log(`deploy: the store is sqliteless at ${storeFromEnv ? "the URL of AGENTPLANE_STORE_URL" : store.url} (the token is a secret of the app); the storage account and the share stay (the registry; a rollback)`);
   if (webhooks?.json) console.log(`deploy: run webhooks for ${profile.webhooks!.length} caller(s), ${webhooks.secrets.length} secret(s) by name: ${webhooks.secrets.map((s) => s.env).join(", ") || "none"}`);
 
   if (options.baseOnly) {

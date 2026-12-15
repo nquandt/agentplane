@@ -4,7 +4,8 @@ name: release
 # A manual run redeploys a tag that exists.
 # Every job runs on a GitHub-hosted runner. The Azure identifiers (AZURE_CLIENT_ID, AZURE_TENANT_ID,
 # AZURE_SUBSCRIPTION_ID, PLATFORM_DASHBOARD_*) are read from environment secrets, so the logs mask them; an environment
-# variable of the same name is the fallback (not masked in the logs).
+# variable of the same name is the fallback (not masked in the logs). The sqliteless store's AGENTPLANE_DB_TOKEN and
+# AGENTPLANE_STORE_URL are secrets only, for the Deploy step only.
 on:
   push:
     tags: ["v*"]
@@ -149,6 +150,9 @@ jobs:
           # The sqliteless store (the profile's store.url): the bearer token of the database. Only this step gets it;
           # the deploy uses it only with store.url and never prints it. Empty and no store.url: the file store.
           AGENTPLANE_DB_TOKEN: ${{ secrets.AGENTPLANE_DB_TOKEN }}
+          # The URL of that database (store.url), when the profile has no "store": a secret, so that the log does not
+          # name the host. The profile field wins; empty and no store.url: the file store.
+          AGENTPLANE_STORE_URL: ${{ secrets.AGENTPLANE_STORE_URL }}
       # Optional: tell the platform dashboard about this deploy. No PLATFORM_DASHBOARD_URL: skipped. It never fails the
       # release.
       - name: Register with the platform dashboard

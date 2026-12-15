@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.13.1
+
+- Deploy: `store.url` can also come from the environment variable `AGENTPLANE_STORE_URL` when the profile has no
+  `store` (the profile field wins, the same checks apply, and a URL from it is not printed); the release workflow
+  passes the secret `AGENTPLANE_STORE_URL` to the Deploy step (README, "The two stores").
+
 ## 0.13.0
 
 - Store: a second store, sqliteless (platform ADR 0017). With `AGENTPLANE_DB_URL` (`http(s)://<host>/<db>/`) and
