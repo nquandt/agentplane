@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0
+
 - Store: a second store, sqliteless (platform ADR 0017). With `AGENTPLANE_DB_URL` (`http(s)://<host>/<db>/`) and
   `AGENTPLANE_DB_TOKEN` (its bearer token; optional only with dev sign-in) Agent Plane keeps its data in a sqliteless
   database over Hrana (`@libsql/client`) instead of the local file: no local file, no handoff library, no Litestream.

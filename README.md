@@ -138,6 +138,7 @@ on port 8080.
 
 | Agent Plane | Sand | Sand agent host API |
 |---|---|---|
+| 0.13.x | As 0.12.x | 1 |
 | 0.12.x | As 0.11.x. A run persona with `tools.mcp` needs Sand 0.37.0 or later (the `mcp-tool-enforcement` feature in `GET /v1/version`); Agent Plane refuses such a run when the feature is absent. Runs without MCP tools: as 0.11.x | 1 |
 | 0.11.x | As 0.10.x. Chat/thread questions need Sand 0.33.0 (0.33.1 for parked sessions); older Sand shows none. Runs set `questions: { route: "off" }`, which older Sand ignores. | 1 |
 | 0.10.x | 0.23.0 or later for an agent's run; a run for a person (R-7) needs Sand 0.33.0 or later and Agent Plane's `SAND_SERVICES` entry with the modes `["agent-host", "app"]` | 1 |
