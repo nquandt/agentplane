@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- Store: a second store, sqliteless (platform ADR 0017). With `AGENTPLANE_DB_URL` (`http(s)://<host>/<db>/`) and
+  `AGENTPLANE_DB_TOKEN` (its bearer token; optional only with dev sign-in) Agent Plane keeps its data in a sqliteless
+  database over Hrana (`@libsql/client`) instead of the local file: no local file, no handoff library, no Litestream.
+  The service refuses to start (exit 2) when the URL is set together with `AGENTPLANE_DB`, `AGENTPLANE_LEGACY_DB` or
+  `AGENTPLANE_REPLICA_*`, and when the token is missing outside dev sign-in. A transient failure of the database (502,
+  503, 504, a reset or refused connection, a closed stream) answers 503 with `Retry-After`, as a handoff does. Without
+  the URL nothing changes: the file store with the handoff library and Litestream is the default.
+  The store is now asynchronous (`src/db.ts`: `Db`/`Tx`, one write at a time in the process; `src/db-libsql.ts`), and
+  the chatty paths read and write in one batch (the conversation lists, the messages poll, the names of an agent page).
+  One change on the file store: a write on a copy that is not the writer now waits a short time (the handoff's 5 s) for
+  the writer role, then answers 503, instead of answering 503 at once. The two stores share the schema
+  (`src/schema.ts`); the CI job `test-sqliteless` runs the tests on a local sqliteless.
+- Deploy: the optional profile field `store: { "url": "https://<host>/<db>/" }` (HTTPS, no credentials, query or
+  fragment, a path that ends with `/`; a `token` field is refused). The token is never in the profile: the deploy reads
+  it from the environment variable `AGENTPLANE_DB_TOKEN` (the release workflow: the secret `AGENTPLANE_DB_TOKEN` of the
+  environment, for the Deploy step only) and stops with exit 2 when it is missing. The app then gets
+  `AGENTPLANE_DB_URL` and `AGENTPLANE_DB_TOKEN` (the container app secret `agentplane-db-token`) and none of the file
+  store's settings (no `AGENTPLANE_DB`, `AGENTPLANE_LEGACY_DB`, `AGENTPLANE_REPLICA_*`, `LITESTREAM_*`, no storage
+  account key). The file share stays mounted at `/data` (the agent registry), and the storage account and its replica
+  container stay for a rollback. `--base-only` is unchanged. A profile without `store` gives the same parameters as
+  before (a test compares them with a baseline).
+
+  Upgrade note, to move a deployment from the file to sqliteless:
+
+  1. Stop Agent Plane, so that nothing writes (for example, deactivate its active revision). The writer does its last
+     sync to Blob Storage at the stop.
+  2. Get the current database: `litestream restore -o agentplane.db abs://<storage account>@sqlite/agentplane` (a
+     sign-in with read access to the storage account).
+  3. Import it into the Agent Plane database of sqliteless with `warden import` (the sqliteless README has the
+     arguments).
+  4. Set the secret `AGENTPLANE_DB_TOKEN` (the bearer token of that database) in the environment `poc`, and add
+     `"store": { "url": "https://<host>/agentplane/" }` to the profile (`AGENTPLANE_POC_PROFILE`).
+  5. Deploy (the release workflow, or `AGENTPLANE_DB_TOKEN=... bun scripts/deploy.ts --config <profile> --tag
+     v<version>`). Check `GET /healthz` and the log line "the store is the remote database".
+
+  To go back: remove `store` from the profile and deploy. The file store then restores its last copy from Blob
+  Storage: the writes made on sqliteless are not in it (export them first with `warden` if they matter).
+
 ## 0.12.0
 
 Needs Sand 0.37.0 or later for a run persona with `tools.mcp`. Before the first deploy the owner runs the `--base-only` step below.

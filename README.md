@@ -81,6 +81,8 @@ platform agent).
 | `AGENTPLANE_REPLICA_ENDPOINT`, `AGENTPLANE_REPLICA_SYNC_INTERVAL` | Optional Blob endpoint for an emulator and Litestream sync interval. |
 | `AGENTPLANE_LEGACY_DB` | Old database on the file share. Imported only when the Blob replica is empty. |
 | `LITESTREAM_REPLICA_URL`, `LITESTREAM_AZURE_ACCOUNT_KEY` | Litestream's replica address and Blob credential. The deploy sets the address and stores the key as a secret. |
+| `AGENTPLANE_DB_URL` | The other store: a sqliteless database over Hrana, `http(s)://<host>/<db>/`. Set: no local file, no handoff, no Litestream. Not with `AGENTPLANE_DB`, `AGENTPLANE_LEGACY_DB` or `AGENTPLANE_REPLICA_*` (the service does not start). See "The two stores". |
+| `AGENTPLANE_DB_TOKEN` | The bearer token of the database at `AGENTPLANE_DB_URL`. Required, except with dev sign-in (a local open sqliteless). |
 | `AGENTPLANE_SAND_URL` | Sand's API. Set: the conversations run on Sand. |
 | `AGENTPLANE_SAND_AUDIENCE` | The audience of Sand's API, for example `api://<app ID of Sand's API>`. The token comes from `DefaultAzureCredential` (a managed identity; `AZURE_CLIENT_ID` for a user-assigned one). |
 | `AGENTPLANE_SAND_HARNESS` | The harness of new sessions. Default `omp` (Sand has turned off the `claude` harness). |
@@ -184,6 +186,7 @@ and Docker with `buildx`.
 | `runToolsGateway`, `runToolsCaller` | no, both or neither | `AGENTPLANE_RUN_TOOLS_GATEWAY` (`agentplane`), `AGENTPLANE_RUN_TOOLS_CALLER` (`service:<app ID of Sand's managed identity>`). |
 | `sandSessionLimits` | no | `"1"`: `AGENTPLANE_SAND_SESSION_LIMITS=1` (Sand 0.23.0 and later). |
 | `runSandboxCleanup` | no | `AGENTPLANE_RUN_SANDBOX_CLEANUP`: `delete` (the default) or `keep`. |
+| `store` | no | `{ "url": "https://<host>/<db>/" }`: the sqliteless store (`AGENTPLANE_DB_URL`). The token comes from the deploy's environment variable `AGENTPLANE_DB_TOKEN`, never from the profile. Not set: the file store. See "The two stores". |
 | `webhooks` | no | `AGENTPLANE_WEBHOOKS`: the list `[{ caller, hosts, audience, secretEnv? }]` (or its JSON text), checked as the app checks it. No secret: a field other than these four is refused. |
 
 A webhook caller's `secretEnv` names an environment variable. The deploy reads it from its own environment (set it in
@@ -202,6 +205,28 @@ Upgrade from a deployment that kept the database on Azure Files:
 3. Keep the old file until a later start has restored from Blob and the data is verified. Then delete `/data/agentplane.db` by hand from the share.
 
 Do not roll back to an image that uses the share database after the new version has written to Blob; that old image will reopen the stale file.
+
+### The two stores
+
+- **The file (the default).** The SQLite file on local disk with the handoff library and Litestream ("SQLite
+  handoff", above).
+- **sqliteless** (platform ADR 0017). The data is in a database of a sqliteless server (`nquandt/sqliteless`), reached
+  over Hrana (`POST /<db>/v2/pipeline`, a bearer token for each database). sqliteless keeps the lease, the restore and
+  Litestream; the app has no local database. The deploy uses it when the profile has
+  `"store": { "url": "https://<host>/<db>/" }`; it reads the token from the environment variable `AGENTPLANE_DB_TOKEN`
+  (the release workflow: the environment secret of the same name, for the Deploy step only), stops with exit 2 when
+  it is missing, and gives it to the app as the container app secret `agentplane-db-token`. The app gets
+  `AGENTPLANE_DB_URL` and `AGENTPLANE_DB_TOKEN` and none of the file store's settings. The share stays mounted (the
+  registry), and the storage account and its replica container stay for a rollback. To move a deployment, see
+  CHANGELOG.md (the upgrade note of the sqliteless store).
+
+Both stores give the same `Db` (`src/db.ts`): the writes of the process run one at a time, and a change with more than
+one write is one transaction or one batch. This is of one process, as are the sweeps and the webhook pass: keep
+`maxReplicas` at one with either store. A transient failure of sqliteless answers 503 with `Retry-After`.
+
+Local test on sqliteless: run the image `ghcr.io/nquandt/sqliteless` with Azurite (as the CI job `test-sqliteless`
+does, `SQLITELESS_OPEN=true`), then `AGENTPLANE_TEST_SQLITELESS_URL=http://localhost:7775/app/ bun test`. The store
+tests then share that one database (`test/test-db.ts` empties it before each test).
 
 ### Release (CI)
 
