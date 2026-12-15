@@ -4,9 +4,11 @@
 //   (sessionStorage), so that two tabs can be two people in one group chat.
 // MSAL loads only for Entra: the dev sign-in does not download it.
 import type { AccountInfo, IPublicClientApplication } from "@azure/msal-browser";
+import { redirectAllowed, silentFailureNeedsRedirect } from "./silent-token.ts";
 import type { AppConfig, DevPerson } from "./types.ts";
 
 const DEV_KEY = "agentplane.devPerson";
+const REDIRECT_KEY = "agentplane.auth.redirectAt";
 
 let config: AppConfig = { auth: "dev", devPeople: [] };
 let msal: IPublicClientApplication | null = null;
@@ -69,10 +71,11 @@ export async function authHeaders(): Promise<Record<string, string>> {
     const result = await msal.acquireTokenSilent({ scopes: [config.scope], account });
     return { authorization: `Bearer ${result.accessToken}` };
   } catch (error) {
-    const { InteractionRequiredAuthError } = await import("@azure/msal-browser");
-    if (error instanceof InteractionRequiredAuthError) {
+    // An expired session or a hidden iframe that timed out: sign in again with a redirect, once a minute at most.
+    if (silentFailureNeedsRedirect(error) && redirectAllowed(sessionStorage.getItem(REDIRECT_KEY), Date.now())) {
+      sessionStorage.setItem(REDIRECT_KEY, String(Date.now()));
       await msal.acquireTokenRedirect({ scopes: [config.scope], account });
-      await new Promise<never>(() => {});
+      await new Promise<never>(() => {}); // The page goes away.
     }
     throw error;
   }
