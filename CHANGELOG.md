@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0
+
 - Web: the app reads the API through TanStack Query (5.108.7), as Footing web does. A page that was open before shows
   at once when you come back to it, and loads again in the background (fresh 30 s, again on focus); a link loads its
   page's data on hover or focus. The long polls of a conversation and of a test run write into the cache; a new chat, a
