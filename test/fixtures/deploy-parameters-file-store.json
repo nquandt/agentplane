@@ -1,0 +1,130 @@
+{
+  "app": {
+    "location": {
+      "value": "centralus"
+    },
+    "storageName": {
+      "value": "agentplanest00000000"
+    },
+    "deployBase": {
+      "value": false
+    },
+    "deployApp": {
+      "value": true
+    },
+    "imageTag": {
+      "value": "v1.2.3"
+    },
+    "tenantId": {
+      "value": "00000000-0000-0000-0000-000000000000"
+    },
+    "clientId": {
+      "value": "00000000-0000-0000-0000-0000000000a1"
+    },
+    "sandUrl": {
+      "value": "https://sand-control.<environment-domain>"
+    },
+    "sandAudience": {
+      "value": "api://00000000-0000-0000-0000-0000000000b1"
+    },
+    "switchboardUrl": {
+      "value": "https://switchboard.<environment-domain>"
+    },
+    "sandWebUrl": {
+      "value": "https://sand.<environment-domain>"
+    },
+    "runToolsGateway": {
+      "value": "agentplane"
+    },
+    "runToolsCaller": {
+      "value": "service:00000000-0000-0000-0000-0000000000c1"
+    },
+    "sandSessionLimits": {
+      "value": "1"
+    },
+    "runSandboxCleanup": {
+      "value": "delete"
+    },
+    "webhooks": {
+      "value": "[{\"caller\":\"service:00000000-0000-0000-0000-0000000000d1\",\"hosts\":[\"hooks.footing.example\"],\"audience\":\"api://00000000-0000-0000-0000-0000000000e1\",\"secretEnv\":\"AGENTPLANE_WEBHOOK_SECRET_FOOTING\"}]"
+    },
+    "webhookSecrets": {
+      "value": {
+        "list": [
+          {
+            "env": "AGENTPLANE_WEBHOOK_SECRET_FOOTING",
+            "secret": "webhook-secret-1",
+            "value": "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+          }
+        ]
+      }
+    },
+    "platformStatusKey": {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "platformDashboardIds": {
+      "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "base": {
+    "location": {
+      "value": "centralus"
+    },
+    "storageName": {
+      "value": "agentplanest00000000"
+    },
+    "deployBase": {
+      "value": true
+    },
+    "deployApp": {
+      "value": false
+    },
+    "imageTag": {
+      "value": "v1.2.3"
+    },
+    "tenantId": {
+      "value": "00000000-0000-0000-0000-000000000000"
+    },
+    "clientId": {
+      "value": "00000000-0000-0000-0000-0000000000a1"
+    },
+    "sandUrl": {
+      "value": "https://sand-control.<environment-domain>"
+    },
+    "sandAudience": {
+      "value": "api://00000000-0000-0000-0000-0000000000b1"
+    },
+    "switchboardUrl": {
+      "value": "https://switchboard.<environment-domain>"
+    },
+    "sandWebUrl": {
+      "value": "https://sand.<environment-domain>"
+    },
+    "runToolsGateway": {
+      "value": "agentplane"
+    },
+    "runToolsCaller": {
+      "value": "service:00000000-0000-0000-0000-0000000000c1"
+    },
+    "sandSessionLimits": {
+      "value": "1"
+    },
+    "runSandboxCleanup": {
+      "value": "delete"
+    },
+    "webhooks": {
+      "value": ""
+    },
+    "webhookSecrets": {
+      "value": {
+        "list": []
+      }
+    },
+    "platformStatusKey": {
+      "value": ""
+    },
+    "platformDashboardIds": {
+      "value": ""
+    }
+  }
+}

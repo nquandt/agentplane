@@ -146,6 +146,9 @@ jobs:
           PLATFORM_DASHBOARD_IDS: ${{ secrets.PLATFORM_DASHBOARD_IDS || vars.PLATFORM_DASHBOARD_IDS }}
           # A webhook caller with a secret: the profile's "secretEnv" names a variable (for example
           # AGENTPLANE_WEBHOOK_SECRET_FOOTING); add it here, from an environment secret of the same name.
+          # The sqliteless store (the profile's store.url): the bearer token of the database. Only this step gets it;
+          # the deploy uses it only with store.url and never prints it. Empty and no store.url: the file store.
+          AGENTPLANE_DB_TOKEN: ${{ secrets.AGENTPLANE_DB_TOKEN }}
       # Optional: tell the platform dashboard about this deploy. No PLATFORM_DASHBOARD_URL: skipped. It never fails the
       # release.
       - name: Register with the platform dashboard

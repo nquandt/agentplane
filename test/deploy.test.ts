@@ -8,11 +8,14 @@ import {
   REQUIRED_FIELDS,
   resourceNames,
   statusSettings,
+  storeSettings,
+  StoreTokenError,
   templateParameters,
   webhookSettings,
   type Profile,
 } from "../scripts/deploy.ts";
 import example from "../examples/deploy-profile.json";
+import fileStoreBaseline from "./fixtures/deploy-parameters-file-store.json";
 
 const HEX = "a".repeat(64);
 const SECRET = `whsec_${btoa("0123456789abcdef0123456789abcdef")}`;
@@ -172,7 +175,61 @@ describe("scripts/deploy.ts", () => {
   test("the template has a parameter for each one that templateParameters gives", async () => {
     const template = await Bun.file(new URL("../infra/main.bicep", import.meta.url)).text();
     const declared = new Set([...template.matchAll(/^param (\w+) /gm)].map((match) => match[1]));
-    const given = templateParameters({ profile: PROFILE, names: NAMES, baseOnly: false, tag: "v1", status: null });
+    const given = templateParameters({ profile: readProfile({ ...PROFILE, store: { url: DB_URL } }), names: NAMES, baseOnly: false, tag: "v1", status: null, store: { url: DB_URL, token: "t" } });
     for (const name of Object.keys(given)) expect(declared.has(name)).toBe(true);
+  });
+});
+
+const DB_URL = "https://sqliteless.example.test/agentplane/";
+
+describe("the sqliteless store", () => {
+  // A profile without store: the parameters file is the same as before the sqliteless store. The fixture was written
+  // by templateParameters before the change (the example profile, with the webhooks, the status and base mode).
+  test("without store the deploy is unchanged: the parameters equal the baseline", () => {
+    const profile = readProfile(example);
+    const webhooks = webhookSettings(profile, { AGENTPLANE_WEBHOOK_SECRET_FOOTING: `whsec_${btoa("0123456789abcdef0123456789abcdef")}` });
+    const names = { storage: "agentplanest00000000" };
+    expect(storeSettings(profile, { AGENTPLANE_DB_TOKEN: "ignored" }, false)).toBeNull();
+    const app = templateParameters({ profile, names, baseOnly: false, tag: "v1.2.3", status: { key: "a".repeat(64), ids: "b".repeat(64) }, webhooks, store: null });
+    const base = templateParameters({ profile, names, baseOnly: true, tag: "v1.2.3", status: null });
+    expect(JSON.stringify(app, null, 2)).toBe(JSON.stringify(fileStoreBaseline.app, null, 2));
+    expect(JSON.stringify(base, null, 2)).toBe(JSON.stringify(fileStoreBaseline.base, null, 2));
+  });
+
+  test("store.url: HTTPS, no credentials, query or fragment, a database path that ends with /", () => {
+    expect(readProfile({ ...PROFILE, store: { url: DB_URL } }).store).toEqual({ url: DB_URL });
+    const bad = (store: unknown) => () => readProfile({ ...PROFILE, store });
+    expect(bad("sqliteless")).toThrow('"store" must be an object');
+    expect(bad({ url: DB_URL, token: "t" })).toThrow('"store.token" is refused');
+    expect(bad({ url: DB_URL, authToken: "t" })).toThrow('"store.authToken" is refused');
+    expect(bad({ url: DB_URL, other: 1 })).toThrow('unknown field "other"');
+    expect(bad({})).toThrow('"store.url" must be the HTTPS URL');
+    expect(bad({ url: "http://sqliteless.example.test/agentplane/" })).toThrow("without credentials, query or fragment");
+    expect(bad({ url: "https://u:p@sqliteless.example.test/agentplane/" })).toThrow("without credentials, query or fragment");
+    expect(bad({ url: `${DB_URL}?a=1` })).toThrow("without credentials, query or fragment");
+    expect(bad({ url: `${DB_URL}#f` })).toThrow("without credentials, query or fragment");
+    expect(bad({ url: "https://sqliteless.example.test/" })).toThrow('a path that ends with "/"');
+    expect(bad({ url: "https://sqliteless.example.test/agentplane" })).toThrow('a path that ends with "/"');
+  });
+
+  test("the token only from AGENTPLANE_DB_TOKEN; missing: StoreTokenError (exit 2); --base-only does not read it", () => {
+    const profile = readProfile({ ...PROFILE, store: { url: DB_URL } });
+    expect(storeSettings(profile, { AGENTPLANE_DB_TOKEN: " tok " }, false)).toEqual({ url: DB_URL, token: "tok" });
+    expect(() => storeSettings(profile, {}, false)).toThrow(StoreTokenError);
+    expect(() => storeSettings(profile, { AGENTPLANE_DB_TOKEN: " " }, false)).toThrow("AGENTPLANE_DB_TOKEN is missing or empty");
+    expect(storeSettings(profile, {}, true)).toBeNull();
+  });
+
+  test("templateParameters gives dbUrl and the secret dbToken; the template swaps the file store for them", async () => {
+    const profile = readProfile({ ...PROFILE, store: { url: DB_URL } });
+    const app = templateParameters({ profile, names: NAMES, baseOnly: false, tag: "v1", status: null, store: { url: DB_URL, token: "tok" } });
+    expect(app.dbUrl).toEqual({ value: DB_URL });
+    expect(app.dbToken).toEqual({ value: "tok" });
+    const template = await Bun.file(new URL("../infra/main.bicep", import.meta.url)).text();
+    expect(template).toMatch(/@secure\(\)\n@description\([^\n]*\)\nparam dbToken string = ''/);
+    expect(template).toContain("{ name: 'AGENTPLANE_DB_TOKEN', secretRef: 'agentplane-db-token' }");
+    expect(template).toContain("? [{ name: 'agentplane-db-token', value: dbToken }]");
+    // The volume stays: the registry is on the share.
+    expect(template).toContain("volumeMounts: [{ volumeName: 'data', mountPath: '/data' }]");
   });
 });
