@@ -484,7 +484,7 @@ export function createRunsApi(options: RunsOptions) {
       updatedAt: now.toISOString(),
       deadlineAt: new Date(now.getTime() + timeoutSeconds * 1000).toISOString(),
     };
-    const stored = store.insert(run);
+    const stored = await store.insert(run);
     if (!stored.created && stored.run.requestHash !== requestHash) {
       throw new Problem("idempotency_conflict", "this Idempotency-Key was used for another request");
     }
@@ -501,7 +501,7 @@ export function createRunsApi(options: RunsOptions) {
    * (main.ts), so that a run ends, resumes and calls back also when nobody reads it.
    */
   async function sweep() {
-    for (const run of store.active()) {
+    for (const run of await store.active()) {
       try {
         await engine.advance(run, prompt(run));
       } catch (cause) {
@@ -518,8 +518,8 @@ export function createRunsApi(options: RunsOptions) {
     return headers;
   }
 
-  function find(registry: Registry, caller: Caller, id: string): RunRecord {
-    const run = store.get(id);
+  async function find(registry: Registry, caller: Caller, id: string): Promise<RunRecord> {
+    const run = await store.get(id);
     if (!run || !canReadRun(registry, run, caller)) throw new Problem("not_found", `there is no run "${id}"`);
     return run;
   }
@@ -533,7 +533,7 @@ export function createRunsApi(options: RunsOptions) {
     const id = decodeURIComponent(parts[2]!);
     if (parts.length === 3) {
       if (!get) throw new Problem("method_not_allowed", "use GET");
-      let run = find(registry, caller, id);
+      let run = await find(registry, caller, id);
       const raw = url.searchParams.get("wait");
       const wait = raw === null ? 0 : Number(raw);
       if (!Number.isFinite(wait) || wait < 0 || wait > MAX_WAIT_SECONDS) throw new Problem("invalid_request", `wait must be a number of seconds from 0 to ${MAX_WAIT_SECONDS}`);
@@ -542,12 +542,12 @@ export function createRunsApi(options: RunsOptions) {
     }
     if (parts.length === 4 && parts[3] === "cancel") {
       if (request.method !== "POST") throw new Problem("method_not_allowed", "use POST");
-      const run = await engine.cancel(find(registry, caller, id));
+      const run = await engine.cancel(await find(registry, caller, id));
       return json(view(registry, run), 202, location(run));
     }
     if (parts.length === 5 && parts[3] === "artifacts") {
       if (!get) throw new Problem("method_not_allowed", "use GET");
-      find(registry, caller, id);
+      await find(registry, caller, id);
       throw new Problem("not_found", `the run has no artifact "${decodeURIComponent(parts[4]!)}": artifacts come with Sand S6 (the agent pushes its branch instead)`);
     }
     throw new Problem("not_found", "no such path");

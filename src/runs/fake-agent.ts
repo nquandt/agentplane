@@ -72,7 +72,7 @@ export function fakeRunAgent(options: FakeRunAgentOptions) {
       if (prompt.labels["agentplane.kind"] !== "run") return undefined;
       const loaded = options.registry().runs.get(instructionsKey(prompt.labels["agentplane.agent"] ?? "", prompt.labels["agentplane.persona"]));
       if (!loaded) return null;
-      const run = options.store()?.get(prompt.labels["agentplane.run"] ?? "");
+      const run = await options.store()?.get(prompt.labels["agentplane.run"] ?? "");
       const outputs = isConformance(prompt.labels) ? conformanceOutputs(run?.input) : (exampleValue(loaded.output) as Record<string, unknown>);
       const tools = options.tools();
       if (!tools || !run) return JSON.stringify(outputs);

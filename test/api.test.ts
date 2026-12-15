@@ -108,7 +108,7 @@ describe("api", () => {
   });
   test("a write refused during handoff returns 503 with Retry-After", async () => {
     const store = new ConversationStore();
-    store.touchPerson = () => {
+    store.touchPerson = async () => {
       throw new UnavailableError("writer handoff in progress", 3);
     };
     const gated = createApi({
@@ -122,6 +122,6 @@ describe("api", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("3");
     expect(await response.json()).toMatchObject({ error: { code: "unavailable", message: "writer handoff in progress" } });
-    store.close();
+    await store.close();
   });
 });

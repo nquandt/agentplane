@@ -9,6 +9,7 @@ import { THREAD_NOTE } from "../src/registry/instructions.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
+import { testStores } from "./test-db.ts";
 import { ENGINEERS, EXAMPLE, finishTurns, PERSON, LAB_TEAM } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
@@ -29,14 +30,14 @@ let api: (request: Request) => Promise<Response>;
 const files: string[] = [];
 
 /** The fake Sand is manual: a turn runs until the test ends it with `settle`. */
-function setup(options: { path?: string; sand?: FakeSand } = {}) {
-  store = new ConversationStore(options.path ?? ":memory:");
+async function setup(options: { path?: string; sand?: FakeSand } = {}) {
+  store = options.path ? new ConversationStore(options.path) : (await testStores()).conversations;
   sand = options.sand ?? new FakeSand({ manual: true });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand, environment: "dev" } });
 }
 
-afterEach(() => {
-  store?.close();
+afterEach(async () => {
+  await store?.close();
   // Windows can keep the file locked for a moment: a temporary file stays then.
   for (const file of files.splice(0)) {
     try {
@@ -101,7 +102,7 @@ describe("mentions", () => {
 
 describe("threads: the agent answers when mentioned", () => {
   test("the first message of a thread goes to the agent; the session has the thread note", async () => {
-    setup();
+    await setup();
     const id = await newThread();
     expect(prompts()).toHaveLength(1);
     expect(prompts()[0]!.content).toBe(`Ada Lab asks you (${prompts()[0]!.createdAt.slice(0, 16).replace("T", " ")} UTC):\n\n@Lab what is the status of sample 42?`);
@@ -119,7 +120,7 @@ describe("threads: the agent answers when mentioned", () => {
   });
 
   test("a message with no mention: no prompt, stored, listed in order, no turn", async () => {
-    setup();
+    await setup();
     const id = await newThread();
     await settle();
     const sent = await say(id, ben, "Great thank you", "b1");
@@ -148,7 +149,7 @@ describe("threads: the agent answers when mentioned", () => {
   });
 
   test("a mention sends the messages since the last prompt, in order, then the question", async () => {
-    setup();
+    await setup();
     const id = await newThread();
     await settle();
     await say(id, ben, "sample 42 is late again", "b1");
@@ -207,7 +208,7 @@ describe("threads: the agent answers when mentioned", () => {
   });
 
   test("while a turn runs: a message with no mention is only stored; a mention queues a second prompt", async () => {
-    setup();
+    await setup();
     const id = await newThread();
     expect((await messages(id)).conversation.status).toBe("working");
     await say(id, ben, "meanwhile: 42 arrived", "b1");
@@ -226,7 +227,7 @@ describe("threads: the agent answers when mentioned", () => {
   });
 
   test("a chat is unchanged: every message goes to the agent", async () => {
-    setup();
+    await setup();
     const { body } = await call("POST", "/v1/chats", ada, { agentId: "lab", content: "hello", clientRequestId: "c1" });
     await settle();
     await say(body.conversation.id, ada, "Great thank you", "a1");
@@ -238,14 +239,14 @@ describe("threads: the agent answers when mentioned", () => {
   test("the stored messages survive a restart, and go with the next mention", async () => {
     const path = join(tmpdir(), `agentplane-threads-${crypto.randomUUID()}.db`);
     files.push(path, `${path}-journal`);
-    setup({ path });
+    await setup({ path });
     const keep = sand;
     const id = await newThread();
     await settle();
     await say(id, ben, "before the restart", "b1");
-    store.close();
+    await store.close();
 
-    setup({ path, sand: keep });
+    await setup({ path, sand: keep });
     const page = await messages(id);
     expect(page.messages.filter((m: any) => m.author.kind === "person").map((m: any) => m.text)).toEqual(["@Lab what is the status of sample 42?", "before the restart"]);
     await say(id, ada, "@lab after the restart", "a1");
@@ -253,7 +254,7 @@ describe("threads: the agent answers when mentioned", () => {
   });
 
   test("Sand refuses a mention: the message is not kept and its context waits for the next mention", async () => {
-    setup();
+    await setup();
     const id = await newThread();
     await settle();
     await say(id, ben, "context", "b1");

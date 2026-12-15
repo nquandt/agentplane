@@ -29,7 +29,7 @@ export interface WakeOptions {
   /** The most time a ping waits. Default 60 s: a cold Switchboard answers after about 26 s. */
   timeoutMs?: number;
   /** True while an agent turn runs; it counts as activity at each keepalive. */
-  turnActive?: () => boolean;
+  turnActive?: () => boolean | Promise<boolean>;
   fetch?: (input: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
   log?: (line: string) => void;
@@ -53,7 +53,7 @@ export class Waker {
   private readonly fetch: NonNullable<WakeOptions["fetch"]>;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
-  private readonly turnActive: () => boolean;
+  private readonly turnActive: () => boolean | Promise<boolean>;
   private lastActivity: number | null = null;
   private lastRound: number | null = null;
   private inFlight: Promise<PingResult[]> | null = null;
@@ -87,7 +87,7 @@ export class Waker {
     const now = this.now();
     let turn = false;
     try {
-      turn = this.turnActive();
+      turn = await this.turnActive();
     } catch {
       // The store is not readable: no turn.
     }

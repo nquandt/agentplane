@@ -5,6 +5,7 @@ import { loadRegistry } from "../src/registry/load.ts";
 import { threadInstructions } from "../src/registry/instructions.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
+import { testStores } from "./test-db.ts";
 import { agentYaml, ENGINEERS, EXAMPLE, finishTurns, PERSON, POOLS, registryDir, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
@@ -14,8 +15,8 @@ let store: ConversationStore;
 let sand: FakeSand;
 let api: (request: Request) => Promise<Response>;
 
-beforeEach(() => {
-  store = new ConversationStore();
+beforeEach(async () => {
+  store = (await testStores()).conversations;
   sand = new FakeSand({ identities: ["lab-dev", "platform-dev", "payments-dev"], manual: true });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand, environment: "dev" } });
 });
@@ -102,7 +103,7 @@ describe("conversations", () => {
   test("two people with the same clientRequestId get two conversations", async () => {
     await start(team);
     await start(teammate);
-    expect(store.list().length).toBe(2);
+    expect((await store.list()).length).toBe(2);
     expect(sand.sessions.size).toBe(2);
   });
 
@@ -177,7 +178,7 @@ describe("conversations", () => {
 
   test("the store keeps no message text", async () => {
     const id = (await start()).body.conversation.id;
-    expect(JSON.stringify(store.get(id))).not.toContain("sample 42");
+    expect(JSON.stringify(await store.get(id))).not.toContain("sample 42");
   });
 
   test("an agent with an edge starts a conversation, and reads only its own", async () => {
@@ -203,7 +204,7 @@ describe("conversations", () => {
     const { status, body } = await start();
     expect(status).toBe(502);
     expect(body.error.code).toBe("sand");
-    expect(store.list()).toEqual([]);
+    expect(await store.list()).toEqual([]);
   });
 
   test("an environment that the agent does not have is a 409", async () => {
@@ -221,17 +222,17 @@ describe("conversations", () => {
 });
 
 describe("store", () => {
-  test("a file database keeps the records", () => {
+  test("a file database keeps the records", async () => {
     const path = `${require("node:os").tmpdir()}/agentplane-${crypto.randomUUID()}.db`;
     const first = new ConversationStore(path);
-    const made = first.create({
+    const made = await first.create({
       agentId: "lab", persona: null, environment: "dev", visibility: "team", title: "t", createdBy: "user:a",
       clientRequestId: "r", sandSandboxId: "sbx", sandSessionId: "ses",
     });
-    first.close();
+    await first.close();
     const second = new ConversationStore(path);
-    expect(second.get(made.id)?.actors).toEqual(["user:a"]);
-    second.close();
+    expect((await second.get(made.id))?.actors).toEqual(["user:a"]);
+    await second.close();
   });
 });
 

@@ -15,6 +15,9 @@
  *   AGENTPLANE_ENVIRONMENT     the environment of the definitions to use (default "dev")
  *   AGENTPLANE_DB              the local SQLite file (default: in memory)
  *   AGENTPLANE_REPLICA_*       Blob Storage account, container and path prefix for the shared handoff library
+ *   AGENTPLANE_DB_URL          the remote SQLite database over Hrana (sqliteless): http(s)://<host>/<db>/. Set: no
+ *                              local file, no handoff and no Litestream; not with AGENTPLANE_DB or AGENTPLANE_REPLICA_*
+ *   AGENTPLANE_DB_TOKEN        its bearer token (required, except with AGENTPLANE_DEV_AUTH=1)
  *   AGENTPLANE_SAND_URL        Sand's API. Set: conversations run on Sand.
  *   AGENTPLANE_SAND_AUDIENCE   the audience of Sand's API, for example api://<Sand app ID>
  *   AGENTPLANE_VERSION         the version that GET /v1/version gives (the deploy sets the image tag)
@@ -54,6 +57,9 @@ import { azureTokenProvider, FakeSand, HttpSandClient, type SandClient } from ".
 import type { Database } from "bun:sqlite";
 import { replicaUrl, type Handoff } from "@agentplane/handoff";
 import { openReplicatedDatabase } from "./handoff.ts";
+import { openSqliteFile, SqliteDb, type Db } from "./db.ts";
+import { LibsqlDb, libsqlSettings } from "./db-libsql.ts";
+import { migrate, migrateSqlite } from "./schema.ts";
 import { ConversationStore } from "./store.ts";
 import { RunStore } from "./runs/store.ts";
 import { fakeRunAgent } from "./runs/fake-agent.ts";
@@ -205,7 +211,24 @@ async function serve(): Promise<number> {
   let conversations: ApiOptions["conversations"];
   let runs: ApiOptions["runs"];
   let handoff: Handoff<Database> | undefined;
-  if (sand) {
+  let db: Db | undefined;
+  // The remote store (sqliteless over Hrana) or the file store; never both.
+  const remote = libsqlSettings(env, dev);
+  if (typeof remote === "string") {
+    console.error(`agentplane: ${remote}`);
+    return 2;
+  }
+  if (sand && remote) {
+    db = LibsqlDb.open(remote);
+    try {
+      await migrate(db);
+    } catch (error) {
+      console.error(`agentplane: the remote database at AGENTPLANE_DB_URL failed: ${error instanceof Error ? error.message : error}`);
+      await db.close();
+      return 2;
+    }
+    console.error(`agentplane: the store is the remote database ${new URL(remote.url).origin} (sqliteless); no local file, no handoff`);
+  } else if (sand) {
     const dbPath = env.AGENTPLANE_DB ?? ":memory:";
     const account = env.AGENTPLANE_REPLICA_ACCOUNT;
     const container = env.AGENTPLANE_REPLICA_CONTAINER;
@@ -241,50 +264,46 @@ async function serve(): Promise<number> {
         ...replica,
         databasePath: dbPath,
         legacyPath: env.AGENTPLANE_LEGACY_DB ?? "/data/agentplane.db",
-        initialize: (database) => {
-          new ConversationStore(database);
-          new RunStore(database);
-        },
+        initialize: migrateSqlite,
       });
       handoff = opened.handoff;
-      conversations = {
-        store: new ConversationStore(opened.db, { initialize: false }),
-        sand,
-        environment: env.AGENTPLANE_ENVIRONMENT ?? "dev",
-        gateway: env.AGENTPLANE_SAND_GATEWAY || "default",
-      };
-      runStore = new RunStore(opened.db, { initialize: false });
+      db = opened.store;
     } else {
-      conversations = {
-        store: new ConversationStore(dbPath),
-        sand,
-        environment: env.AGENTPLANE_ENVIRONMENT ?? "dev",
-        gateway: env.AGENTPLANE_SAND_GATEWAY || "default",
-      };
-      runStore = new RunStore(dbPath);
+      const sqlite = openSqliteFile(dbPath);
+      migrateSqlite(sqlite);
+      db = SqliteDb.of(sqlite);
     }
+  }
+  if (sand && db) {
+    conversations = {
+      store: new ConversationStore(db),
+      sand,
+      environment: env.AGENTPLANE_ENVIRONMENT ?? "dev",
+      gateway: env.AGENTPLANE_SAND_GATEWAY || "default",
+    };
+    runStore = new RunStore(db);
     const callers = env.AGENTPLANE_WEBHOOKS ? parseWebhookCallers(env.AGENTPLANE_WEBHOOKS, env) : undefined;
     if (typeof callers === "string") {
       console.error(`agentplane: ${callers}`);
-      await handoff?.close();
+      await (handoff ? handoff.close() : db?.close());
       return 2;
     }
     const inactivity = Number(env.AGENTPLANE_RUN_INACTIVITY_SECONDS || 300);
     const retention = Number(env.AGENTPLANE_RUN_RETENTION_DAYS || 7);
     if (!Number.isInteger(inactivity) || inactivity < 60) {
       console.error("agentplane: AGENTPLANE_RUN_INACTIVITY_SECONDS must be a whole number, at least 60");
-      await handoff?.close();
+      await (handoff ? handoff.close() : db?.close());
       return 2;
     }
     if (!Number.isInteger(retention) || retention < 7) {
       console.error("agentplane: AGENTPLANE_RUN_RETENTION_DAYS must be a whole number, at least 7");
-      await handoff?.close();
+      await (handoff ? handoff.close() : db?.close());
       return 2;
     }
     const cleanup = (env.AGENTPLANE_RUN_SANDBOX_CLEANUP || "delete").toLowerCase();
     if (cleanup !== "delete" && cleanup !== "keep") {
       console.error('agentplane: AGENTPLANE_RUN_SANDBOX_CLEANUP must be "delete" or "keep"');
-      await handoff?.close();
+      await (handoff ? handoff.close() : db?.close());
       return 2;
     }
     if (cleanup === "keep") console.error("agentplane: the sandboxes of finished runs are kept (AGENTPLANE_RUN_SANDBOX_CLEANUP=keep)");
@@ -308,7 +327,7 @@ async function serve(): Promise<number> {
   const wake = wakeSettings(env);
   if (typeof wake === "string") {
     console.error(`agentplane: ${wake}`);
-    await handoff?.close();
+    await (handoff ? handoff.close() : db?.close());
     return 2;
   }
   let waker: Waker | undefined;
@@ -337,8 +356,9 @@ async function serve(): Promise<number> {
   if (conversations) {
     const store = conversations.store;
     const fillTeams = () => store.fillTeams((agentId) => registry.agents.get(agentId)?.team);
-    if (handoff) handoff.onWriter(fillTeams);
-    else fillTeams();
+    const fill = () => void fillTeams().catch((error) => console.error("agentplane: the teams of old conversations were not filled:", error));
+    if (handoff) handoff.onWriter(fill);
+    else fill();
   }
   const port = Number(env.PORT ?? 8080);
   const hostname = env.AGENTPLANE_HOSTNAME || (dev ? "127.0.0.1" : "0.0.0.0");
@@ -392,10 +412,7 @@ async function serve(): Promise<number> {
     await Promise.race([server.stop(), Bun.sleep(5000)]);
     server.stop(true);
     await handoff?.close();
-    if (!handoff) {
-      conversations?.store.close();
-      runStore?.close();
-    }
+    if (!handoff) await db?.close();
     process.exit(0);
   };
   process.on("SIGINT", stop);

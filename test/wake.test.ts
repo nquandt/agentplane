@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createApi } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
-import { ConversationStore } from "../src/store.ts";
+import { testStores } from "./test-db.ts";
 import { Waker, wakeSettings } from "../src/wake.ts";
 import { EXAMPLE } from "./helpers.ts";
 
@@ -175,11 +175,11 @@ describe("activity from the API", () => {
 });
 
 describe("ConversationStore.hasRunningTurn", () => {
-  test("a working conversation with recent activity", () => {
+  test("a working conversation with recent activity", async () => {
     let now = new Date("2026-01-01T00:00:00Z");
-    const store = new ConversationStore(":memory:", () => now);
-    expect(store.hasRunningTurn(1_800_000)).toBe(false);
-    const conversation = store.create({
+    const store = (await testStores(() => now)).conversations;
+    expect(await store.hasRunningTurn(1_800_000)).toBe(false);
+    const conversation = await store.create({
       kind: "chat",
       agentId: "a",
       team: "t",
@@ -192,12 +192,12 @@ describe("ConversationStore.hasRunningTurn", () => {
       sandSandboxId: "sb",
       sandSessionId: "s",
     });
-    store.recordInput({ conversationId: conversation.id, actor: "user:1", clientRequestId: "c", sandPromptId: "p" });
-    expect(store.hasRunningTurn(1_800_000)).toBe(true);
+    await store.recordInput({ conversationId: conversation.id, actor: "user:1", clientRequestId: "c", sandPromptId: "p" });
+    expect(await store.hasRunningTurn(1_800_000)).toBe(true);
     now = new Date("2026-01-01T00:31:00Z");
-    expect(store.hasRunningTurn(1_800_000)).toBe(false);
+    expect(await store.hasRunningTurn(1_800_000)).toBe(false);
     now = new Date("2026-01-01T00:01:00Z");
-    store.setState(conversation.id, { status: "idle" });
-    expect(store.hasRunningTurn(1_800_000)).toBe(false);
+    await store.setState(conversation.id, { status: "idle" });
+    expect(await store.hasRunningTurn(1_800_000)).toBe(false);
   });
 });

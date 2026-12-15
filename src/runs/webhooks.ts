@@ -130,11 +130,11 @@ export class Webhooks {
   }
 
   /** Queue a delivery for a change of the run's status. */
-  changed(run: RunRecord) {
+  async changed(run: RunRecord) {
     if (!run.callbackUrl) return;
     const body = JSON.stringify({ id: run.id, status: run.status, updatedAt: run.updatedAt });
     const digest = createHash("sha256").update(`${run.id}\n${run.status}\n${run.updatedAt}`).digest("hex");
-    this.options.store.addWebhook({
+    await this.options.store.addWebhook({
       // One delivery for each change (the same change queued twice is one delivery).
       id: `msg_${digest.slice(0, 32)}`,
       runId: run.id,
@@ -161,7 +161,7 @@ export class Webhooks {
   }
 
   private async pass() {
-    for (const delivery of this.options.store.dueWebhooks(this.options.now().toISOString())) await this.deliver(delivery);
+    for (const delivery of await this.options.store.dueWebhooks(this.options.now().toISOString())) await this.deliver(delivery);
   }
 
   private async deliver(delivery: WebhookDelivery) {
@@ -205,7 +205,7 @@ export class Webhooks {
           signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
         });
         if (response.status >= 200 && response.status < 300) {
-          this.options.store.updateWebhook(delivery.id, { attempts, nextAt: delivery.nextAt, deliveredAt: now.toISOString() });
+          await this.options.store.updateWebhook(delivery.id, { attempts, nextAt: delivery.nextAt, deliveredAt: now.toISOString() });
           return;
         }
         problem = `the callback answered ${response.status}`;
@@ -214,11 +214,11 @@ export class Webhooks {
       }
     }
     if (attempts >= MAX_ATTEMPTS) {
-      this.options.store.updateWebhook(delivery.id, { attempts, nextAt: delivery.nextAt, failedAt: now.toISOString(), lastError: problem });
+      await this.options.store.updateWebhook(delivery.id, { attempts, nextAt: delivery.nextAt, failedAt: now.toISOString(), lastError: problem });
       return;
     }
     const next = new Date(now.getTime() + RETRY_SECONDS[attempts - 1]! * 1000).toISOString();
-    this.options.store.updateWebhook(delivery.id, { attempts, nextAt: next, lastError: problem });
+    await this.options.store.updateWebhook(delivery.id, { attempts, nextAt: next, lastError: problem });
   }
 }
 
