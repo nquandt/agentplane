@@ -18,8 +18,8 @@ const context = (ended = LATER) => ({
 });
 
 describe("toActivity", () => {
-  test("Sand's item kinds", () => {
-    const out = toActivity(
+  test("Sand's item kinds", async () => {
+    const out = await toActivity(
       page([
         { kind: "user_message", id: "u", text: "hi" },
         { kind: "reasoning", id: "r", text: "hmm" },
@@ -49,9 +49,9 @@ describe("toActivity", () => {
     expect(out[5]).toMatchObject({ error: "Sandbox lost" });
   });
 
-  test("long values are cut; an item first seen ended has no duration", () => {
+  test("long values are cut; an item first seen ended has no duration", async () => {
     const long = "y".repeat(MAX_VALUE_CHARS + 10);
-    const [entry] = toActivity(page([{ kind: "tool_call", id: "a", name: "fetch", status: "failed", detail: { type: "other", output: long }, error: long }]), context(AT));
+    const [entry] = await toActivity(page([{ kind: "tool_call", id: "a", name: "fetch", status: "failed", detail: { type: "other", output: long }, error: long }]), context(AT));
     expect(entry!.output!.startsWith("y".repeat(MAX_VALUE_CHARS))).toBe(true);
     expect(entry!.output).toContain("(10 more characters)");
     expect(entry!.error!.length).toBeLessThan(MAX_VALUE_CHARS + 40);

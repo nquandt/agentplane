@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createApi, type Api } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
@@ -8,6 +8,7 @@ import { FakeSand, SandError } from "../src/sand.ts";
 import { cachedTokens, MAX_ATTEMPTS, parseWebhookCallers, RETRY_SECONDS, TOKEN_RENEW_MS, verify, type WebhookCaller } from "../src/runs/webhooks.ts";
 import { ConversationStore } from "../src/store.ts";
 import { EXAMPLE, LAB_MAINTAINERS, LAB_SPONSOR } from "./helpers.ts";
+import { testStores } from "./test-db.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
 const FOOTING = "service:00000000-0000-0000-0000-00000000f001";
@@ -48,10 +49,11 @@ let logged: string[];
 const SAND = "service:00000000-0000-0000-0000-0000000005a0";
 const sandGateway: As = { principal: SAND, roles: ["AgentPlane.Invoke"] };
 
-function setup(options: { sessionLimits?: boolean; tools?: boolean; webhooks?: boolean; cleanup?: "delete" | "keep"; sandFeatures?: readonly string[] } = {}) {
+async function setup(options: { sessionLimits?: boolean; tools?: boolean; webhooks?: boolean; cleanup?: "delete" | "keep"; sandFeatures?: readonly string[] } = {}) {
   clock = new Date("2026-12-09T10:00:00.000Z");
   sand = new FakeSand({ manual: true, features: options.sandFeatures });
-  runs = new RunStore(":memory:");
+  const stores = await testStores();
+  runs = stores.runs;
   ids = 0;
   posted = [];
   answers = [];
@@ -71,7 +73,7 @@ function setup(options: { sessionLimits?: boolean; tools?: boolean; webhooks?: b
   api = createApi({
     registry: () => registry,
     authenticate: devAuthenticator(),
-    conversations: { store: new ConversationStore(), sand, environment: "dev" },
+    conversations: { store: stores.conversations, sand, environment: "dev" },
     runs: {
       store: runs,
       now: () => clock,
@@ -84,7 +86,9 @@ function setup(options: { sessionLimits?: boolean; tools?: boolean; webhooks?: b
     },
   });
 }
-beforeEach(() => setup());
+beforeEach(async () => await setup());
+// The background cleanups end in the test that started them: the next test may share the database (test-db.ts).
+afterEach(async () => await api.settleRuns());
 
 async function call(method: string, path: string, as: As | null, body?: unknown, headers: Record<string, string> = {}) {
   const all: Record<string, string> = { ...headers };
@@ -100,8 +104,8 @@ async function call(method: string, path: string, as: As | null, body?: unknown,
 }
 
 const start = (body: unknown, as: As = footing, key = "key-1") => call("POST", "/v1/runs", as, body, { "idempotency-key": key });
-const sessionOf = (id: string) => runs.get(id)!.sessionId!;
-const fakeSession = (id: string) => sand.sessions.get(sessionOf(id))!;
+const sessionOf = async (id: string) => (await runs.get(id))!.sessionId!;
+const fakeSession = async (id: string) => sand.sessions.get(await sessionOf(id))!;
 
 describe("agents for a service", () => {
   test("a service sees the agents with run personas that name it", async () => {
@@ -151,7 +155,7 @@ describe("POST /v1/runs", () => {
     expect(headers.get("retry-after")).toBe("2");
     expect(body).toMatchObject({ id: "run_1", agent: "footing", persona: "reader", status: "running", correlationId: "c-1", metadata: { scenario: "smoke" }, input: INPUT });
     expect(body.deadlineAt).toBe("2026-12-09T10:10:00.000Z");
-    const session = fakeSession("run_1");
+    const session = (await fakeSession("run_1"));
     expect(session.identity).toBe("footing-dev");
     expect(session.labels).toEqual({
       "agentplane.agent": "footing",
@@ -172,8 +176,8 @@ describe("POST /v1/runs", () => {
 
   test("the run view names its Sand session, with a link to Sand's web app when it is configured", async () => {
     const { body } = await start({ agent: "footing", input: INPUT });
-    expect(body.session).toEqual({ id: sessionOf("run_1"), url: null });
-    setup();
+    expect(body.session).toEqual({ id: (await sessionOf("run_1")), url: null });
+    await setup();
     api = createApi({
       registry: () => registry,
       authenticate: devAuthenticator(),
@@ -181,32 +185,32 @@ describe("POST /v1/runs", () => {
       runs: { store: runs, now: () => clock, newId: () => `run_${++ids}`, sandWebUrl: "https://sand.example.com/" },
     });
     const linked = await start({ agent: "footing", input: INPUT });
-    expect(linked.body.session).toEqual({ id: sessionOf("run_1"), url: `https://sand.example.com/s/${sessionOf("run_1")}` });
+    expect(linked.body.session).toEqual({ id: (await sessionOf("run_1")), url: `https://sand.example.com/s/${(await sessionOf("run_1"))}` });
   });
 
   test("the author persona gets only its enforced MCP tools", async () => {
     await start({ agent: "footing", persona: "author", input: { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets" } });
-    expect(fakeSession("run_1").mcp).toEqual({ servers: { default: { gateway: "default", tools: ["github__*"], enforce: true } } });
-    expect(fakeSession("run_1").policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft" });
+    expect((await fakeSession("run_1")).mcp).toEqual({ servers: { default: { gateway: "default", tools: ["github__*"], enforce: true } } });
+    expect((await fakeSession("run_1")).policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft" });
   });
 
   test("an MCP persona is refused when Sand does not advertise enforcement", async () => {
-    setup({ sandFeatures: [] });
+    await setup({ sandFeatures: [] });
     const refused = await start({ agent: "footing", persona: "author", input: { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets" } });
     expect(refused.status).toBe(400);
     expect(refused.body).toMatchObject({ code: "unsupported_feature" });
     expect(refused.body.detail).toContain("mcp-tool-enforcement");
-    expect(runs.active()).toEqual([]);
+    expect((await runs.active())).toEqual([]);
     expect(sand.sessions.size).toBe(0);
 
     expect((await start({ agent: "footing", input: INPUT }, footing, "reader-key")).status).toBe(202);
   });
 
   test("the limits are capped by the persona, and go to Sand with S5", async () => {
-    setup({ sessionLimits: true });
+    await setup({ sessionLimits: true });
     const { body } = await start({ agent: "footing", input: INPUT, limits: { timeoutSeconds: 5000, maxTurns: 10 } });
     expect(body.limits).toEqual({ timeoutSeconds: 600, maxTurns: 10 });
-    expect(fakeSession("run_1").limits).toEqual({ timeoutSeconds: 600, maxTurns: 10 });
+    expect((await fakeSession("run_1")).limits).toEqual({ timeoutSeconds: 600, maxTurns: 10 });
   });
 
   test("errors are problem+json", async () => {
@@ -236,7 +240,7 @@ describe("POST /v1/runs", () => {
     expect((await start({ agent: "footing", input: INPUT, identity: { mode: "on-behalf-of" } })).body.code).toBe("invalid_request");
     expect((await start({ agent: "footing", input: INPUT, model: { provider: "openai", name: "gpt-x" } })).body.code).toBe("model_not_allowed");
     expect((await call("POST", "/v1/runs", footing, { agent: "footing", input: INPUT })).body.code).toBe("invalid_request");
-    expect(runs.active()).toEqual([]);
+    expect((await runs.active())).toEqual([]);
   });
 
   test("the same key gives the same run; another request with it is a conflict", async () => {
@@ -262,58 +266,58 @@ describe("POST /v1/runs", () => {
 describe("the life of a run", () => {
   test("a service's run acts in Sand as its agent (Sand takes only user: or agent: actors); a person's as the person", async () => {
     await start({ agent: "footing", input: INPUT });
-    const session = fakeSession("run_1");
-    const identity = runs.get("run_1")!.identity;
+    const session = (await fakeSession("run_1"));
+    const identity = (await runs.get("run_1"))!.identity;
     expect(session.events[0]).toMatchObject({ type: "session.created", actor: `agent:${identity}` });
     expect(session.prompts[0]).toMatchObject({ author: `agent:${identity}`, actorName: FOOTING });
     expect((await call("GET", "/v1/runs/run_1", footing)).body.status).toBe("running");
     const tester: As = { principal: "user:55555555-5555-5555-5555-555555555555", groups: ["00000000-0000-0000-0000-00000000b001"] };
     await start({ agent: "footing", input: INPUT }, tester, "key-2");
-    expect(fakeSession("run_2").prompts[0]).toMatchObject({ author: tester.principal });
+    expect((await fakeSession("run_2")).prompts[0]).toMatchObject({ author: tester.principal });
   });
 
   test("a valid last message is the output", async () => {
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), "```json\n" + JSON.stringify(OUTPUT) + "\n```");
+    sand.finish((await sessionOf("run_1")), "```json\n" + JSON.stringify(OUTPUT) + "\n```");
     const { status, headers, body } = await call("GET", "/v1/runs/run_1", footing);
     expect(status).toBe(200);
     expect(headers.get("retry-after")).toBeNull();
     expect(body).toMatchObject({ status: "succeeded", result: { output: OUTPUT, artifacts: [] }, error: null, finishedAt: clock.toISOString() });
-    expect(fakeSession("run_1").archived).toBe(true);
+    expect((await fakeSession("run_1")).archived).toBe(true);
   });
 
   test("message mode: hints name the problems, valid fields are kept, and the run fails after 3 hints with no progress", async () => {
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), "All rules pass.");
+    sand.finish((await sessionOf("run_1")), "All rules pass.");
     expect((await call("GET", "/v1/runs/run_1", footing)).body.status).toBe("running");
-    expect(fakeSession("run_1").prompts[1]!.content).toContain("is not one JSON value");
+    expect((await fakeSession("run_1")).prompts[1]!.content).toContain("is not one JSON value");
     // Progress: one valid field. This hint does not count.
-    sand.finish(sessionOf("run_1"), JSON.stringify({ commit: "abc1234", summary: 5 }));
+    sand.finish((await sessionOf("run_1")), JSON.stringify({ commit: "abc1234", summary: 5 }));
     const view = (await call("GET", "/v1/runs/run_1", footing)).body;
     expect(view).toMatchObject({ status: "running", outputs: { commit: "abc1234" }, missing: ["results", "summary"], invalid: [{ field: "summary", problems: ["/summary: expected string, got integer"] }] });
-    expect(fakeSession("run_1").prompts[2]!.content).toContain("Still missing: results, summary.");
+    expect((await fakeSession("run_1")).prompts[2]!.content).toContain("Still missing: results, summary.");
     for (let i = 0; i < 3; i++) {
-      sand.finish(sessionOf("run_1"), "{}");
+      sand.finish((await sessionOf("run_1")), "{}");
       await call("GET", "/v1/runs/run_1", footing);
     }
     const { body } = await call("GET", "/v1/runs/run_1", footing);
     expect(body).toMatchObject({ status: "failed", result: null, error: { code: "output_invalid", retryable: true }, outputs: { commit: "abc1234" }, missing: ["results", "summary"] });
     expect(body.error.message).toContain("missing: results, summary");
-    expect(fakeSession("run_1").prompts).toHaveLength(5);
+    expect((await fakeSession("run_1")).prompts).toHaveLength(5);
   });
 
   test("a hint can fix the output", async () => {
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), "{}");
+    sand.finish((await sessionOf("run_1")), "{}");
     await call("GET", "/v1/runs/run_1", footing);
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "succeeded", outputs: OUTPUT, missing: [], invalid: [] });
   });
 
   test("nothing set after the hints is no_output", async () => {
     await start({ agent: "footing", input: INPUT });
     for (let i = 0; i < 4; i++) {
-      sand.finish(sessionOf("run_1"), "");
+      sand.finish((await sessionOf("run_1")), "");
       await call("GET", "/v1/runs/run_1", footing);
     }
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "failed", error: { code: "no_output" }, outputs: {} });
@@ -321,17 +325,17 @@ describe("the life of a run", () => {
 
   test("a failed turn resumes in the same session; after 2 resumes the run is provider_error", async () => {
     await start({ agent: "footing", input: INPUT });
-    const session = sessionOf("run_1");
+    const session = (await sessionOf("run_1"));
     sand.finish(session, JSON.stringify({ commit: "abc1234" }));
     await call("GET", "/v1/runs/run_1", footing);
     sand.finish(session, null);
     const resumed = (await call("GET", "/v1/runs/run_1", footing)).body;
     expect(resumed).toMatchObject({ status: "running", resumes: 1, outputs: { commit: "abc1234" }, error: null });
-    const prompt = fakeSession("run_1").prompts.at(-1)!.content;
+    const prompt = (await fakeSession("run_1")).prompts.at(-1)!.content;
     expect(prompt).toContain("This run stopped (the fake turn failed) and resumes now.");
     expect(prompt).toContain('The outputs that are set (kept): {"commit":"abc1234"}');
     expect(prompt).toContain('"repoUrl": "https://github.com/acme/widgets"');
-    expect(sessionOf("run_1")).toBe(session);
+    expect((await sessionOf("run_1"))).toBe(session);
     sand.finish(session, null);
     await call("GET", "/v1/runs/run_1", footing);
     sand.finish(session, null);
@@ -341,51 +345,51 @@ describe("the life of a run", () => {
 
   test("a resume can finish the run", async () => {
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), null);
+    sand.finish((await sessionOf("run_1")), null);
     await call("GET", "/v1/runs/run_1", footing);
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "succeeded", resumes: 1, result: { output: OUTPUT } });
   });
 
   test("a session that is gone resumes in a new session, with the same labels", async () => {
     await start({ agent: "footing", input: INPUT });
-    const first = sessionOf("run_1");
+    const first = (await sessionOf("run_1"));
     sand.lose(first);
     const { body } = await call("GET", "/v1/runs/run_1", footing);
     expect(body).toMatchObject({ status: "running", resumes: 1 });
-    expect(sessionOf("run_1")).not.toBe(first);
-    expect(fakeSession("run_1").labels["agentplane.run"]).toBe("run_1");
-    expect(fakeSession("run_1").prompts[0]!.content).toContain("the Sand session of the run is gone");
+    expect((await sessionOf("run_1"))).not.toBe(first);
+    expect((await fakeSession("run_1")).labels["agentplane.run"]).toBe("run_1");
+    expect((await fakeSession("run_1")).prompts[0]!.content).toContain("the Sand session of the run is gone");
   });
 
   test("Sand activity is the heartbeat: no activity for 300 s stops the turn and resumes", async () => {
     await start({ agent: "footing", input: INPUT });
-    const session = sessionOf("run_1");
+    const session = (await sessionOf("run_1"));
     clock = new Date(clock.getTime() + 200_000);
     sand.touch(session);
     await call("GET", "/v1/runs/run_1", footing);
-    expect(runs.get("run_1")!.activityAt).toBe(clock.toISOString());
+    expect((await runs.get("run_1"))!.activityAt).toBe(clock.toISOString());
     clock = new Date(clock.getTime() + 299_000);
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "running", resumes: 0 });
     clock = new Date(clock.getTime() + 1_000);
     const { body } = await call("GET", "/v1/runs/run_1", footing);
     expect(body).toMatchObject({ status: "running", resumes: 1 });
-    const prompts = fakeSession("run_1").prompts;
+    const prompts = (await fakeSession("run_1")).prompts;
     expect(prompts[0]!.final).toBe("canceled");
     expect(prompts[1]!.content).toContain("no activity for 300 s");
   });
 
   test("the sweep moves runs on with no read", async () => {
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await api.sweepRuns();
-    expect(runs.get("run_1")!.status).toBe("succeeded");
+    expect((await runs.get("run_1"))!.status).toBe("succeeded");
   });
 
   test("an ended run states expiresAt, 7 days after its end", async () => {
     const { body } = await start({ agent: "footing", input: INPUT });
     expect(body.expiresAt).toBeNull();
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     const done = (await call("GET", "/v1/runs/run_1", footing)).body;
     expect(done.expiresAt).toBe("2026-12-16T10:00:00.000Z");
   });
@@ -395,7 +399,7 @@ describe("the life of a run", () => {
     clock = new Date(clock.getTime() + 600_000);
     const { body } = await call("GET", "/v1/runs/run_1", footing);
     expect(body).toMatchObject({ status: "timed_out", error: { code: "timeout" } });
-    expect(fakeSession("run_1").prompts[0]!.final).toBe("canceled");
+    expect((await fakeSession("run_1")).prompts[0]!.final).toBe("canceled");
   });
 
   test("cancel stops the turn and is idempotent", async () => {
@@ -403,7 +407,7 @@ describe("the life of a run", () => {
     const first = await call("POST", "/v1/runs/run_1/cancel", footing);
     expect(first.status).toBe(202);
     expect(first.body).toMatchObject({ status: "cancelled", error: { code: "cancelled", retryable: false } });
-    expect(fakeSession("run_1").prompts[0]!.final).toBe("canceled");
+    expect((await fakeSession("run_1")).prompts[0]!.final).toBe("canceled");
     const second = await call("POST", "/v1/runs/run_1/cancel", footing);
     expect(second.body.status).toBe("cancelled");
     expect((await call("GET", "/v1/runs/run_1", footing)).body.status).toBe("cancelled");
@@ -415,7 +419,7 @@ describe("the life of a run", () => {
     // The wait is in Sand's long poll now: end the turn.
     await Promise.resolve();
     await Promise.resolve();
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     expect((await pending).body.status).toBe("succeeded");
   });
 
@@ -451,11 +455,11 @@ describe("the life of a run", () => {
 });
 
 describe("output tools", () => {
-  beforeEach(() => setup({ tools: true }));
+  beforeEach(async () => await setup({ tools: true }));
 
   /** A call of the output tools as Sand's relay makes it: the session, and the owner of its sandbox. */
   async function mcp(run: string, method: string, params: Record<string, unknown> = {}, as: As = sandGateway, id = 1) {
-    const headers: Record<string, string> = { "x-sand-session": sessionOf(run), "x-sand-principal": runs.get(run)!.owner ?? `agent:${runs.get(run)!.identity}` };
+    const headers: Record<string, string> = { "x-sand-session": (await sessionOf(run)), "x-sand-principal": (await runs.get(run))!.owner ?? `agent:${(await runs.get(run))!.identity}` };
     return call("POST", "/v1/run-tools/mcp", as, { jsonrpc: "2.0", id, method, params }, headers);
   }
   const set = (run: string, field: string, value: unknown) => mcp(run, "tools/call", { name: `set_${field}`, arguments: { value } });
@@ -463,7 +467,7 @@ describe("output tools", () => {
 
   test("the session gets the output tools, and the instructions name them", async () => {
     await start({ agent: "footing", input: INPUT });
-    const session = fakeSession("run_1");
+    const session = (await fakeSession("run_1"));
     expect(session.mcp).toEqual({ servers: { "agentplane": { gateway: "agentplane", tools: ["*"] } } });
     expect(session.instructions).toContain("`set_commit` (required): The commit that was graded.");
     expect(session.instructions).not.toContain("your last message is the output");
@@ -491,33 +495,33 @@ describe("output tools", () => {
     expect(text(await set("run_1", "summary", OUTPUT.summary))).toBe("set summary. Every output is set and valid: end your turn when the work is done.");
     const got = await mcp("run_1", "tools/call", { name: "get_outputs", arguments: {} });
     expect(got.body.result.structuredContent).toEqual({ outputs: OUTPUT, missing: [], invalid: {} });
-    sand.finish(sessionOf("run_1"), "Done: 1 of 1 rules pass.");
+    sand.finish((await sessionOf("run_1")), "Done: 1 of 1 rules pass.");
     view = (await call("GET", "/v1/runs/run_1", footing)).body;
     expect(view).toMatchObject({ status: "succeeded", outputs: OUTPUT, missing: [], invalid: [], result: { output: OUTPUT } });
     // The run has ended: the outputs stay as they are.
     const late = await set("run_1", "summary", "changed");
     expect(late.body.result.isError).toBe(true);
-    expect(runs.get("run_1")!.outputs!.summary).toBe(OUTPUT.summary);
+    expect((await runs.get("run_1"))!.outputs!.summary).toBe(OUTPUT.summary);
   });
 
   test("hints count only with no progress; at the cap the run fails and keeps its partial outputs", async () => {
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), "Working on it.");
+    sand.finish((await sessionOf("run_1")), "Working on it.");
     await call("GET", "/v1/runs/run_1", footing);
-    const hint = fakeSession("run_1").prompts[1]!.content;
+    const hint = (await fakeSession("run_1")).prompts[1]!.content;
     expect(hint).toContain("Still missing: commit, results, summary.");
     expect(hint).toContain("set_<field> tools");
     await set("run_1", "commit", OUTPUT.commit);
-    sand.finish(sessionOf("run_1"), "Set the commit.");
+    sand.finish((await sessionOf("run_1")), "Set the commit.");
     await call("GET", "/v1/runs/run_1", footing);
-    expect(runs.get("run_1")!.stuckHints).toBe(0);
+    expect((await runs.get("run_1"))!.stuckHints).toBe(0);
     for (let i = 0; i < 3; i++) {
-      sand.finish(sessionOf("run_1"), "Still thinking.");
+      sand.finish((await sessionOf("run_1")), "Still thinking.");
       await call("GET", "/v1/runs/run_1", footing);
     }
     const { body } = await call("GET", "/v1/runs/run_1", footing);
     expect(body).toMatchObject({ status: "failed", error: { code: "output_invalid" }, outputs: { commit: OUTPUT.commit }, missing: ["results", "summary"] });
-    expect(fakeSession("run_1").prompts).toHaveLength(5);
+    expect((await fakeSession("run_1")).prompts).toHaveLength(5);
   });
 
   test("only Sand's gateway calls the tools, for a session of a run", async () => {
@@ -529,8 +533,8 @@ describe("output tools", () => {
     expect(other.body.error.message).toContain("not an Agent Plane run");
     expect((await mcp("run_1", "tools/call", { name: "set_nope", arguments: { value: 1 } })).body.result.isError).toBe(true);
     // The relay names the sandbox's owner: it is required, another owner is refused, the run's own is taken.
-    const relayed = (principal?: string) =>
-      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": sessionOf("run_1"), ...(principal ? { "x-sand-principal": principal } : {}) });
+    const relayed = async (principal?: string) =>
+      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": (await sessionOf("run_1")), ...(principal ? { "x-sand-principal": principal } : {}) });
     expect((await relayed()).body.error.message).toBe("the x-sand-principal header is missing");
     expect((await relayed("agent:lab-dev")).body.error.message).toBe("the sandbox's owner is not the owner of this run");
     expect((await relayed("agent:footing-dev")).body.result.tools.length).toBeGreaterThan(0);
@@ -538,7 +542,7 @@ describe("output tools", () => {
   });
 
   test("without the tools setting the path is not there", async () => {
-    setup();
+    await setup();
     expect((await call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(404);
   });
 });
@@ -556,7 +560,7 @@ describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
     const { status, body } = await forPerson({ requestedBy: ASKER });
     expect(status).toBe(202);
     expect(body).toMatchObject({ status: "running", identity: { mode: "on-behalf-of", subject: PERSON_ID }, requestedBy: ASKER });
-    const session = fakeSession("run_1");
+    const session = (await fakeSession("run_1"));
     expect(session.owner).toBe(`user:${PERSON_ID}`);
     expect(session.via).toEqual([FOOTING]);
     expect(session.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft", repositories: ["acme/widgets"] });
@@ -566,29 +570,29 @@ describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
 
   test("without requestedBy the person is the actor; subject user:<object ID> is the same person", async () => {
     await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: `user:${PERSON_ID.toUpperCase()}` } });
-    expect(fakeSession("run_1").owner).toBe(`user:${PERSON_ID}`);
-    expect(fakeSession("run_1").prompts[0]!.author).toBe(`user:${PERSON_ID}`);
+    expect((await fakeSession("run_1")).owner).toBe(`user:${PERSON_ID}`);
+    expect((await fakeSession("run_1")).prompts[0]!.author).toBe(`user:${PERSON_ID}`);
     expect((await call("GET", "/v1/runs/run_1", footing)).body.identity).toEqual({ mode: "on-behalf-of", subject: PERSON_ID });
   });
 
   test("every later call names the same person and origin: hints, the end, the archive and the sandbox delete", async () => {
     // The fake Sand answers 404 to a call with another owner or origin, which would make the run resume.
     await forPerson({ requestedBy: ASKER });
-    sand.finish(sessionOf("run_1"), "Working.");
+    sand.finish((await sessionOf("run_1")), "Working.");
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "running", resumes: 0 });
-    expect(fakeSession("run_1").prompts[1]!.author).toBe(ASKER);
-    sand.finish(sessionOf("run_1"), JSON.stringify(AUTHOR_OUTPUT));
+    expect((await fakeSession("run_1")).prompts[1]!.author).toBe(ASKER);
+    sand.finish((await sessionOf("run_1")), JSON.stringify(AUTHOR_OUTPUT));
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "succeeded", resumes: 0, result: { output: AUTHOR_OUTPUT } });
     await api.settleRuns();
-    expect(fakeSession("run_1").archived).toBe(true);
-    expect(runs.get("run_1")!.sandboxCleanup).toBe("deleted");
-    expect(sand.sandboxDeletes).toEqual([{ sandboxId: runs.get("run_1")!.sandboxId!, actor: ASKER }]);
+    expect((await fakeSession("run_1")).archived).toBe(true);
+    expect((await runs.get("run_1"))!.sandboxCleanup).toBe("deleted");
+    expect(sand.sandboxDeletes).toEqual([{ sandboxId: (await runs.get("run_1"))!.sandboxId!, actor: ASKER }]);
   });
 
   test("cancel stops the person's turn", async () => {
     await forPerson();
     expect((await call("POST", "/v1/runs/run_1/cancel", footing)).body.status).toBe("cancelled");
-    expect(fakeSession("run_1").prompts[0]!.final).toBe("canceled");
+    expect((await fakeSession("run_1")).prompts[0]!.final).toBe("canceled");
   });
 
   test("a run with no repository list is refused (400); a value that is no repository is invalid_input", async () => {
@@ -598,15 +602,15 @@ describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
     const bad = await start({ agent: "footing", persona: "author", input: { ...AUTHOR_INPUT, repoUrl: "not a repository" }, identity: { mode: "on-behalf-of", subject: PERSON_ID } }, footing, "key-2");
     expect(bad.body).toMatchObject({ status: 400, code: "invalid_input" });
     expect(bad.body.errors[0]).toStartWith("/repoUrl: not a repository URL or key");
-    expect(runs.active()).toEqual([]);
+    expect((await runs.active())).toEqual([]);
     expect(sand.sessions.size).toBe(0);
   });
 
   test("a person runs only for themselves, with no origin service; an agent cannot", async () => {
     const theirs = await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: engineer.principal } }, engineer);
     expect(theirs.status).toBe(202);
-    expect(fakeSession(theirs.body.id).owner).toBe(engineer.principal);
-    expect(fakeSession(theirs.body.id).via).toEqual([]);
+    expect((await fakeSession(theirs.body.id)).owner).toBe(engineer.principal);
+    expect((await fakeSession(theirs.body.id)).via).toEqual([]);
     const other = await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID } }, engineer, "key-2");
     expect(other.body).toMatchObject({ status: 403, code: "forbidden" });
   });
@@ -624,10 +628,10 @@ describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
   });
 
   test("the output tools take only the person's sandbox", async () => {
-    setup({ tools: true });
+    await setup({ tools: true });
     await forPerson();
-    const list = (principal: string) =>
-      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": sessionOf("run_1"), "x-sand-principal": principal });
+    const list = async (principal: string) =>
+      call("POST", "/v1/run-tools/mcp", sandGateway, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "x-sand-session": (await sessionOf("run_1")), "x-sand-principal": principal });
     expect((await list("agent:footing-dev")).body.error.message).toBe("the sandbox's owner is not the owner of this run");
     expect((await list(`user:${PERSON_ID}`)).body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(["set_branch", "set_pullRequestUrl", "set_summary", "get_outputs"]);
   });
@@ -660,13 +664,13 @@ describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
 
   test("an agent's run: the agent owns it, the service is in via, requestedBy is the actor; no repository list", async () => {
     await start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, requestedBy: ASKER });
-    const session = fakeSession("run_1");
+    const session = (await fakeSession("run_1"));
     expect(session.owner).toBe("agent:footing-dev");
     expect(session.via).toEqual([FOOTING]);
     expect(session.policy).toEqual({ git: "push-branch", branchPrefix: "agent/footing/", pullRequest: "draft" });
     expect(session.prompts[0]).toMatchObject({ author: ASKER, actorName: null });
     // A refusal of an agent's run keeps its code.
-    setup();
+    await setup();
     sand.createSession = async () => {
       throw new SandError(403, "the identity is not in the list of this host", "forbidden");
     };
@@ -675,7 +679,7 @@ describe("R-7: a run for a person (identity.mode on-behalf-of)", () => {
 });
 
 describe("webhooks", () => {
-  beforeEach(() => setup({ webhooks: true }));
+  beforeEach(async () => await setup({ webhooks: true }));
   const withHook = (url = HOOK, as: As = footing) => start({ agent: "footing", input: INPUT, callback: { url } }, as);
 
   test("a callback host must be registered for the caller (no SSRF)", async () => {
@@ -684,7 +688,7 @@ describe("webhooks", () => {
     expect((await withHook("https://hooks.footing.example:8443/x")).body.detail).toBe("callback.url must use the port 443");
     expect((await withHook("https://user:pw@hooks.footing.example/x")).body.detail).toBe("callback.url must have no user or password");
     expect((await withHook(HOOK, engineer)).body.detail).toContain("no registered callback hosts");
-    setup();
+    await setup();
     expect((await withHook()).body.detail).toContain("webhooks are not configured");
   });
 
@@ -701,7 +705,7 @@ describe("webhooks", () => {
     expect(tokenAsks).toEqual([AUDIENCE]);
     expect(verify(SECRET, posted[0]!.headers, posted[0]!.body)).toBe(true);
     expect(verify("whsec_" + Buffer.from("another secret of 32 bytes here!").toString("base64"), posted[0]!.headers, posted[0]!.body)).toBe(false);
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await api.sweepRuns();
     expect(posted.map((entry) => JSON.parse(entry.body).status)).toEqual(["running", "succeeded"]);
     // Delivered: no repeat.
@@ -714,7 +718,7 @@ describe("webhooks", () => {
     answers = Array(100).fill(500);
     await api.sweepRuns();
     const id = posted[0]!.headers.get("webhook-id");
-    expect(runs.webhooks("run_1")[0]).toMatchObject({ attempts: 1, nextAt: new Date(clock.getTime() + 5_000).toISOString(), lastError: "the callback answered 500" });
+    expect((await runs.webhooks("run_1"))[0]).toMatchObject({ attempts: 1, nextAt: new Date(clock.getTime() + 5_000).toISOString(), lastError: "the callback answered 500" });
     await api.sweepRuns();
     expect(posted).toHaveLength(1);
     for (const seconds of RETRY_SECONDS) {
@@ -722,7 +726,7 @@ describe("webhooks", () => {
       await api.sweepRuns();
     }
     // The run passed its deadline meanwhile: that change is queued too. The first delivery is given up.
-    const first = runs.webhooks("run_1")[0]!;
+    const first = (await runs.webhooks("run_1"))[0]!;
     expect(first).toMatchObject({ attempts: MAX_ATTEMPTS, deliveredAt: null });
     expect(first.failedAt).not.toBeNull();
     expect(posted.filter((entry) => entry.headers.get("webhook-id") === id)).toHaveLength(MAX_ATTEMPTS);
@@ -743,7 +747,7 @@ describe("webhooks", () => {
     tokenFailure = "ManagedIdentityCredential: no identity endpoint; had eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ4In0.c2ln";
     await api.sweepRuns();
     expect(posted).toHaveLength(0);
-    const failed = runs.webhooks("run_1")[0]!;
+    const failed = (await runs.webhooks("run_1"))[0]!;
     expect(failed).toMatchObject({ attempts: 1, nextAt: new Date(clock.getTime() + 5_000).toISOString(), deliveredAt: null });
     expect(failed.lastError).toBe(`no token for the audience "${AUDIENCE}": ManagedIdentityCredential: no identity endpoint; had [token]`);
     expect(logged).toHaveLength(1);
@@ -753,7 +757,7 @@ describe("webhooks", () => {
     tokenFailure = null;
     clock = new Date(clock.getTime() + 5_000);
     await api.sweepRuns();
-    expect(runs.webhooks("run_1")[0]).toMatchObject({ attempts: 2, deliveredAt: clock.toISOString() });
+    expect((await runs.webhooks("run_1"))[0]).toMatchObject({ attempts: 2, deliveredAt: clock.toISOString() });
     expect(posted[0]!.headers.get("authorization")).toBe(`Bearer token-of-${AUDIENCE}`);
   });
 
@@ -763,7 +767,7 @@ describe("webhooks", () => {
     await api.sweepRuns();
     expect(posted).toHaveLength(0);
     expect(tokenAsks).toEqual([]);
-    expect(runs.webhooks("run_1")[0]!.lastError).toBe('the host "hooks.footing.example" is not registered for this caller');
+    expect((await runs.webhooks("run_1"))[0]!.lastError).toBe('the host "hooks.footing.example" is not registered for this caller');
   });
 
   test("a redirect is a failed try, never followed", async () => {
@@ -771,7 +775,7 @@ describe("webhooks", () => {
     answers = [302];
     await api.sweepRuns();
     expect(posted).toHaveLength(1);
-    expect(runs.webhooks("run_1")[0]).toMatchObject({ attempts: 1, deliveredAt: null, lastError: "the callback answered 302" });
+    expect((await runs.webhooks("run_1"))[0]).toMatchObject({ attempts: 1, deliveredAt: null, lastError: "the callback answered 302" });
   });
 
   test("a retry after a failure can succeed", async () => {
@@ -780,7 +784,7 @@ describe("webhooks", () => {
     await api.sweepRuns();
     clock = new Date(clock.getTime() + 5_000);
     await api.sweepRuns();
-    expect(runs.webhooks("run_1")[0]).toMatchObject({ attempts: 2, deliveredAt: clock.toISOString() });
+    expect((await runs.webhooks("run_1"))[0]).toMatchObject({ attempts: 2, deliveredAt: clock.toISOString() });
   });
 });
 
@@ -849,18 +853,18 @@ describe("webhook tokens", () => {
 });
 
 describe("the sandbox at the end of a run", () => {
-  const sandboxOf = (id: string) => runs.get(id)!.sandboxId!;
+  const sandboxOf = async (id: string) => (await runs.get(id))!.sandboxId!;
   const deleted = () => sand.sandboxDeletes.map((entry) => entry.sandboxId);
 
   /** Each way to a final status, from a running run_1. */
   const ends: [string, () => Promise<void>][] = [
     ["succeeded", async () => {
-      sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+      sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
       await call("GET", "/v1/runs/run_1", footing);
     }],
     ["failed", async () => {
       for (let i = 0; i < 4; i++) {
-        sand.finish(sessionOf("run_1"), "");
+        sand.finish((await sessionOf("run_1")), "");
         await call("GET", "/v1/runs/run_1", footing);
       }
     }],
@@ -876,19 +880,19 @@ describe("the sandbox at the end of a run", () => {
   for (const [status, end] of ends) {
     test(`${status}: the session is archived, then the sandbox is deleted as the agent; the outputs are stored first`, async () => {
       await start({ agent: "footing", input: INPUT });
-      const sandbox = sandboxOf("run_1");
-      const identity = runs.get("run_1")!.identity;
+      const sandbox = (await sandboxOf("run_1"));
+      const identity = (await runs.get("run_1"))!.identity;
       // What Agent Plane holds when Sand gets the delete.
       let atDelete: { status: string; archived: boolean; output: unknown } | null = null;
       const remove = sand.deleteSandbox.bind(sand);
       sand.deleteSandbox = async (input) => {
-        const run = runs.get("run_1")!;
-        atDelete = { status: run.status, archived: fakeSession("run_1").archived, output: run.output };
+        const run = (await runs.get("run_1"))!;
+        atDelete = { status: run.status, archived: (await fakeSession("run_1")).archived, output: run.output };
         return remove(input);
       };
       await end();
       await api.settleRuns();
-      const run = runs.get("run_1")!;
+      const run = (await runs.get("run_1"))!;
       expect(run.status).toBe(status as any);
       expect(run).toMatchObject({ sandboxCleanup: "deleted", sandboxCleanupAttempts: 1, sandboxCleanupError: null });
       expect(sand.sandboxDeletes).toEqual([{ sandboxId: sandbox, actor: `agent:${identity}` }]);
@@ -902,8 +906,8 @@ describe("the sandbox at the end of a run", () => {
 
   test("a run that resumes keeps its sandbox: in the same session, and while it waits for Sand to resume", async () => {
     await start({ agent: "footing", input: INPUT });
-    const sandbox = sandboxOf("run_1");
-    sand.finish(sessionOf("run_1"), JSON.stringify({ commit: "abc1234" }));
+    const sandbox = (await sandboxOf("run_1"));
+    sand.finish((await sessionOf("run_1")), JSON.stringify({ commit: "abc1234" }));
     await call("GET", "/v1/runs/run_1", footing);
     // The turn fails and Sand is down: the run stays `resuming`.
     const sendPrompt = sand.sendPrompt.bind(sand);
@@ -912,38 +916,38 @@ describe("the sandbox at the end of a run", () => {
       if (down) throw new SandError(503, "down");
       return sendPrompt(input);
     };
-    sand.finish(sessionOf("run_1"), null);
+    sand.finish((await sessionOf("run_1")), null);
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "resuming", resumes: 1 });
     await api.sweepRuns();
     await api.settleRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "resuming", sandboxId: sandbox, sandboxCleanup: null });
-    expect(fakeSession("run_1").archived).toBe(false);
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "resuming", sandboxId: sandbox, sandboxCleanup: null });
+    expect((await fakeSession("run_1")).archived).toBe(false);
     expect(sand.deleteTries).toBe(0);
     // Sand is back: the run resumes in the same sandbox, and ends.
     down = false;
     await api.sweepRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "running", sandboxId: sandbox });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "running", sandboxId: sandbox });
     expect(sand.deleteTries).toBe(0);
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await call("GET", "/v1/runs/run_1", footing);
     await api.settleRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted" });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted" });
     expect(deleted()).toEqual([sandbox]);
   });
 
   test("a failed delete leaves the run's status, is kept on the run, and the sweep tries again", async () => {
     await start({ agent: "footing", input: INPUT });
-    const sandbox = sandboxOf("run_1");
+    const sandbox = (await sandboxOf("run_1"));
     sand.failDeletes = 1;
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await call("GET", "/v1/runs/run_1", footing);
     await api.settleRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", output: OUTPUT, sandboxCleanup: "failed", sandboxCleanupAttempts: 1, sandboxCleanupError: "Sand is not there" });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", output: OUTPUT, sandboxCleanup: "failed", sandboxCleanupAttempts: 1, sandboxCleanupError: "Sand is not there" });
     expect((await call("GET", "/v1/runs/run_1", footing)).body).toMatchObject({ status: "succeeded", result: { output: OUTPUT } });
     expect(deleted()).toEqual([]);
     expect(logged).toEqual([`agentplane: the delete of sandbox ${sandbox} of run run_1 failed (try 1 of ${MAX_CLEANUP_ATTEMPTS}): Sand is not there`]);
     await api.sweepRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted", sandboxCleanupAttempts: 2, sandboxCleanupError: null });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted", sandboxCleanupAttempts: 2, sandboxCleanupError: null });
     expect(deleted()).toEqual([sandbox]);
     await api.sweepRuns();
     expect(sand.deleteTries).toBe(2);
@@ -952,14 +956,14 @@ describe("the sandbox at the end of a run", () => {
   test("the tries are bounded: after the last failed one the sweep stops", async () => {
     await start({ agent: "footing", input: INPUT });
     sand.failDeletes = 100;
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await call("GET", "/v1/runs/run_1", footing);
     await api.settleRuns();
     for (let i = 0; i < MAX_CLEANUP_ATTEMPTS + 3; i++) await api.sweepRuns();
     expect(sand.deleteTries).toBe(MAX_CLEANUP_ATTEMPTS);
     expect(logged).toHaveLength(MAX_CLEANUP_ATTEMPTS);
     expect(logged.at(-1)).toContain(`try ${MAX_CLEANUP_ATTEMPTS} of ${MAX_CLEANUP_ATTEMPTS}, the last`);
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", sandboxCleanup: "failed", sandboxCleanupAttempts: MAX_CLEANUP_ATTEMPTS });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", sandboxCleanup: "failed", sandboxCleanupAttempts: MAX_CLEANUP_ATTEMPTS });
   });
 
   test("Sand's 404 (the sandbox is gone already) is a done delete", async () => {
@@ -968,34 +972,34 @@ describe("the sandbox at the end of a run", () => {
       sand.deleteTries += 1;
       throw new SandError(404, "no such sandbox");
     };
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await call("GET", "/v1/runs/run_1", footing);
     await api.settleRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted", sandboxCleanupAttempts: 1 });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted", sandboxCleanupAttempts: 1 });
     await api.sweepRuns();
     expect(sand.deleteTries).toBe(1);
   });
 
   test("a delete that a restart cut off (pending, no try) is done by the sweep, after the archive", async () => {
     await start({ agent: "footing", input: INPUT });
-    const sandbox = sandboxOf("run_1");
+    const sandbox = (await sandboxOf("run_1"));
     // As a replica that stopped right after it stored the end.
-    runs.update("run_1", { status: "succeeded", output: OUTPUT, finishedAt: clock.toISOString(), sandboxCleanup: "pending" });
+    await runs.update("run_1", { status: "succeeded", output: OUTPUT, finishedAt: clock.toISOString(), sandboxCleanup: "pending" });
     await api.sweepRuns();
-    expect(fakeSession("run_1").archived).toBe(true);
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted", sandboxCleanupAttempts: 1 });
+    expect((await fakeSession("run_1")).archived).toBe(true);
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", sandboxCleanup: "deleted", sandboxCleanupAttempts: 1 });
     expect(deleted()).toEqual([sandbox]);
   });
 
   test("keep mode: the session is archived and the sandbox is kept", async () => {
-    setup({ cleanup: "keep" });
+    await setup({ cleanup: "keep" });
     await start({ agent: "footing", input: INPUT });
-    sand.finish(sessionOf("run_1"), JSON.stringify(OUTPUT));
+    sand.finish((await sessionOf("run_1")), JSON.stringify(OUTPUT));
     await call("GET", "/v1/runs/run_1", footing);
     await api.settleRuns();
     await api.sweepRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "succeeded", sandboxCleanup: "kept", sandboxCleanupAttempts: 0 });
-    expect(fakeSession("run_1").archived).toBe(true);
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "succeeded", sandboxCleanup: "kept", sandboxCleanupAttempts: 0 });
+    expect((await fakeSession("run_1")).archived).toBe(true);
     expect(sand.deleteTries).toBe(0);
   });
 
@@ -1008,7 +1012,7 @@ describe("the sandbox at the end of a run", () => {
     await call("POST", "/v1/runs/run_1/cancel", footing);
     await api.settleRuns();
     await api.sweepRuns();
-    expect(runs.get("run_1")!).toMatchObject({ status: "cancelled", sandboxId: null, sandboxCleanup: null });
+    expect((await runs.get("run_1"))!).toMatchObject({ status: "cancelled", sandboxId: null, sandboxCleanup: null });
     expect(sand.deleteTries).toBe(0);
     sand.createSession = createSession;
   });

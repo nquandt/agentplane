@@ -4,6 +4,7 @@ import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
+import { testStores } from "./test-db.ts";
 import { ENGINEERS, EXAMPLE, finishTurns, PERSON, LAB_SPONSOR, LAB_TEAM } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
@@ -34,13 +35,13 @@ const later = (ms: number) => {
 };
 
 /** The fake Sand is manual: a turn runs until the test ends it with `finishTurns` (or the interrupt). */
-function setup(answer?: ConstructorParameters<typeof FakeSand>[0] extends infer T ? (T extends { answer?: infer A } ? A : never) : never) {
+async function setup(answer?: ConstructorParameters<typeof FakeSand>[0] extends infer T ? (T extends { answer?: infer A } ? A : never) : never) {
   skew = 0;
-  store = new ConversationStore(":memory:", { now: () => new Date(Date.now() + skew) });
+  store = (await testStores({ now: () => new Date(Date.now() + skew) })).conversations;
   sand = new FakeSand({ manual: true, answer });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), config, conversations: { store, sand, environment: "dev" } });
 }
-beforeEach(() => setup());
+beforeEach(async () => await setup());
 
 async function call(method: string, path: string, as: As, body?: unknown, signal?: AbortSignal) {
   const headers: Record<string, string> = {
@@ -230,7 +231,7 @@ describe("messages", () => {
   });
 
   test("a long poll answers at a change of the status, also with no new message", async () => {
-    setup(() => null);
+    await setup(() => null);
     const id = (await newChat()).body.conversation.id;
     const first = await call("GET", `/v1/conversations/${id}/messages`, ada);
     expect(first.body.conversation.status).toBe("working");
@@ -267,7 +268,7 @@ describe("messages", () => {
   });
 
   test("a failed turn: the person's message and the conversation are failed", async () => {
-    setup(() => null);
+    await setup(() => null);
     const id = (await newChat()).body.conversation.id;
     await finishTurns(sand);
     const page = await call("GET", `/v1/conversations/${id}/messages`, ada);
@@ -285,8 +286,8 @@ describe("messages", () => {
     const id = (await newChat()).body.conversation.id;
     await finishTurns(sand);
     await call("GET", `/v1/conversations/${id}/messages`, ada);
-    expect(JSON.stringify(store.get(id))).not.toContain("sample 42");
-    expect(JSON.stringify(store.inputsByPrompt(id).values().toArray())).not.toContain("sample 42");
+    expect(JSON.stringify(await store.get(id))).not.toContain("sample 42");
+    expect(JSON.stringify((await store.inputsByPrompt(id)).values().toArray())).not.toContain("sample 42");
   });
 });
 
@@ -319,7 +320,7 @@ describe("rooms and threads", () => {
 });
 
 describe("store", () => {
-  test("a phase 1 database opens: private conversations become chats with their actors as members", () => {
+  test("a phase 1 database opens: private conversations become chats with their actors as members", async () => {
     const path = `${require("node:os").tmpdir()}/agentplane-${crypto.randomUUID()}.db`;
     const { Database } = require("bun:sqlite");
     const old = new Database(path, { create: true });
@@ -339,20 +340,20 @@ describe("store", () => {
     `);
     old.close();
     const store = new ConversationStore(path);
-    store.fillTeams((agentId) => (agentId === "lab" ? "lab" : undefined));
-    expect(store.get("cnv_p")).toMatchObject({ kind: "chat", team: "lab", members: ["user:a", "user:b"], lastActivityAt: "2026-01-01T00:00:00Z", status: "idle" });
-    expect(store.get("cnv_t")).toMatchObject({ kind: "thread", team: "lab", members: [] });
-    store.close();
+    await store.fillTeams((agentId) => (agentId === "lab" ? "lab" : undefined));
+    expect(await store.get("cnv_p")).toMatchObject({ kind: "chat", team: "lab", members: ["user:a", "user:b"], lastActivityAt: "2026-01-01T00:00:00Z", status: "idle" });
+    expect(await store.get("cnv_t")).toMatchObject({ kind: "thread", team: "lab", members: [] });
+    await store.close();
     // A second open changes nothing.
     const again = new ConversationStore(path);
-    expect(again.get("cnv_p")?.members).toEqual(["user:a", "user:b"]);
-    again.close();
+    expect((await again.get("cnv_p"))?.members).toEqual(["user:a", "user:b"]);
+    await again.close();
   });
 
-  test("a file store uses WAL", () => {
+  test("a file store uses WAL", async () => {
     const path = `${require("node:os").tmpdir()}/agentplane-${crypto.randomUUID()}.db`;
     const store = new ConversationStore(path);
-    store.close();
+    await store.close();
     const { Database } = require("bun:sqlite");
     const db = new Database(path);
     expect(db.query("PRAGMA journal_mode").get().journal_mode).toBe("wal");
@@ -450,7 +451,7 @@ describe("stop a running turn", () => {
   });
 
   test("a failed turn says why", async () => {
-    setup(() => null);
+    await setup(() => null);
     const id = (await newChat()).body.conversation.id;
     await finishTurns(sand);
     const page = await call("GET", `/v1/conversations/${id}/messages`, ada);

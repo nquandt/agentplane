@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
 import { BlobLock, Handoff, LitestreamReplica, UnavailableError, type AzureReplicaOptions, type HandoffOptions, type Replica } from "@agentplane/handoff";
+import { openSqliteFile, SqliteDb } from "./db.ts";
 
 export interface ReplicatedDatabaseOptions extends AzureReplicaOptions {
   databasePath: string;
@@ -13,7 +14,10 @@ export interface ReplicatedDatabaseOptions extends AzureReplicaOptions {
 }
 
 export interface ReplicatedDatabase {
+  /** A synchronous surface on the handoff's connection (tests and tools). */
   db: Database;
+  /** The stores' `Db`: reads on the handoff's connection; a write waits a short time for the writer role. */
+  store: SqliteDb;
   handoff: Handoff<Database>;
 }
 
@@ -127,8 +131,7 @@ export async function openReplicatedDatabase(options: ReplicatedDatabaseOptions)
     replica,
     path: databasePath,
     openWriter(path) {
-      const db = new Database(path, { create: true, strict: true });
-      db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+      const db = openSqliteFile(path);
       try {
         initialize(db);
         return db;
@@ -140,5 +143,6 @@ export async function openReplicatedDatabase(options: ReplicatedDatabaseOptions)
     log,
   });
   await handoff.start();
-  return { db: handoffDatabase(handoff), handoff };
+  const store = new SqliteDb({ read: () => handoff.read(), write: () => handoff.write(), close: () => handoff.close() });
+  return { db: handoffDatabase(handoff), store, handoff };
 }

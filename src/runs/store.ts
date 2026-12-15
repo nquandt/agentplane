@@ -1,8 +1,9 @@
 /**
  * The store of runs (docs/runs.md): one SQLite row for each run, with its input, its output and the references to
- * its Sand session. The transcript stays in Sand.
+ * its Sand session. The transcript stays in Sand. The schema is in src/schema.ts.
  */
-import { Database } from "bun:sqlite";
+import { openSqliteFile, SqliteDb, type Db, type Tx } from "../db.ts";
+import { migrateSqlite } from "../schema.ts";
 
 export const RUN_STATUSES = ["queued", "running", "resuming", "succeeded", "failed", "cancelled", "timed_out"] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
@@ -146,22 +147,6 @@ function fromRow(row: Record<string, unknown>): RunRecord {
   return out as unknown as RunRecord;
 }
 
-const ADDED_COLUMNS: [string, string][] = [
-  ["outputs", "TEXT"],
-  ["invalid", "TEXT"],
-  ["stuck_hints", "INTEGER NOT NULL DEFAULT 0"],
-  ["hint_mark", "INTEGER NOT NULL DEFAULT 0"],
-  ["callback_url", "TEXT"],
-  ["resumes", "INTEGER NOT NULL DEFAULT 0"],
-  ["activity_seq", "INTEGER NOT NULL DEFAULT 0"],
-  ["activity_at", "TEXT"],
-  ["sandbox_cleanup", "TEXT"],
-  ["sandbox_cleanup_attempts", "INTEGER NOT NULL DEFAULT 0"],
-  ["sandbox_cleanup_error", "TEXT"],
-  ["owner", "TEXT"],
-  ["repositories", "TEXT"],
-];
-
 /** A webhook delivery (Standard Webhooks): one for each change of a run's status. */
 export interface WebhookDelivery {
   /** `webhook-id`: the same on each retry, so the caller can drop a repeat. */
@@ -193,124 +178,96 @@ const deliveryFromRow = (row: Record<string, unknown>): WebhookDelivery => ({
   createdAt: String(row.created_at),
 });
 
-export interface RunStoreOptions {
-  /** false for a database whose schema is initialized by the handoff writer. */
-  initialize?: boolean;
-}
-
 export class RunStore {
-  private readonly db: Database;
+  readonly db: Db;
   private readonly ownsDb: boolean;
 
-  constructor(path: string | Database, options: RunStoreOptions = {}) {
-    this.ownsDb = typeof path === "string";
-    if (typeof path === "string") {
-      this.db = new Database(path, { create: true, strict: true });
-      if (path !== ":memory:") this.db.exec("PRAGMA journal_mode = WAL");
-      this.db.exec("PRAGMA busy_timeout = 5000");
+  /**
+   * A SQLite file (or ":memory:" for a test), opened and migrated here; or a `Db` whose schema is ready (`migrate` in
+   * src/schema.ts), shared with the conversation store.
+   */
+  constructor(source: string | Db) {
+    this.ownsDb = typeof source === "string";
+    if (typeof source === "string") {
+      const sqlite = openSqliteFile(source);
+      migrateSqlite(sqlite);
+      this.db = SqliteDb.of(sqlite);
     } else {
-      this.db = path;
-    }
-    if (options.initialize !== false) {
-      this.db.exec(`CREATE TABLE IF NOT EXISTS runs (
-        id TEXT PRIMARY KEY,
-        agent TEXT NOT NULL, persona TEXT NOT NULL, caller TEXT NOT NULL, caller_name TEXT,
-        requested_by TEXT, correlation_id TEXT, metadata TEXT, input TEXT, model TEXT,
-        timeout_seconds INTEGER NOT NULL, max_turns INTEGER,
-        idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL,
-        status TEXT NOT NULL, error TEXT, output TEXT, text TEXT, follow_ups INTEGER NOT NULL DEFAULT 0,
-        identity TEXT NOT NULL, session_id TEXT, sandbox_id TEXT, prompt_id TEXT,
-        cancel_requested INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL, deadline_at TEXT NOT NULL,
-        UNIQUE (caller, idempotency_key)
-      )`);
-      const have = new Set((this.db.query("PRAGMA table_info(runs)").all() as { name: string }[]).map((column) => column.name));
-      for (const [column, type] of ADDED_COLUMNS) {
-        if (!have.has(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} ${type}`);
-      }
-      this.db.exec("CREATE INDEX IF NOT EXISTS runs_session ON runs (session_id)");
-      this.db.exec(`CREATE TABLE IF NOT EXISTS run_webhooks (
-        id TEXT PRIMARY KEY, run_id TEXT NOT NULL, caller TEXT NOT NULL, url TEXT NOT NULL, body TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT NOT NULL, delivered_at TEXT, failed_at TEXT, last_error TEXT,
-        created_at TEXT NOT NULL
-      )`);
-      this.db.exec("CREATE INDEX IF NOT EXISTS run_webhooks_due ON run_webhooks (next_at) WHERE delivered_at IS NULL AND failed_at IS NULL");
+      this.db = source;
     }
   }
 
-  close() {
-    if (this.ownsDb) this.db.close();
+  async close() {
+    if (this.ownsDb) await this.db.close();
   }
 
-
-  addWebhook(delivery: WebhookDelivery) {
-    this.db
-      .query("INSERT OR IGNORE INTO run_webhooks (id, run_id, caller, url, body, attempts, next_at, delivered_at, failed_at, last_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(delivery.id, delivery.runId, delivery.caller, delivery.url, delivery.body, delivery.attempts, delivery.nextAt, delivery.deliveredAt, delivery.failedAt, delivery.lastError, delivery.createdAt);
+  async addWebhook(delivery: WebhookDelivery) {
+    await this.db.run(
+      "INSERT OR IGNORE INTO run_webhooks (id, run_id, caller, url, body, attempts, next_at, delivered_at, failed_at, last_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      delivery.id, delivery.runId, delivery.caller, delivery.url, delivery.body, delivery.attempts, delivery.nextAt, delivery.deliveredAt, delivery.failedAt, delivery.lastError, delivery.createdAt,
+    );
   }
 
   /** The deliveries that are due at `now`, oldest first. */
-  dueWebhooks(now: string, limit = 50): WebhookDelivery[] {
-    return (
-      this.db.query("SELECT * FROM run_webhooks WHERE delivered_at IS NULL AND failed_at IS NULL AND next_at <= ? ORDER BY created_at, rowid LIMIT ?").all(now, limit) as Record<string, unknown>[]
-    ).map(deliveryFromRow);
+  async dueWebhooks(now: string, limit = 50): Promise<WebhookDelivery[]> {
+    const rows = await this.db.all("SELECT * FROM run_webhooks WHERE delivered_at IS NULL AND failed_at IS NULL AND next_at <= ? ORDER BY created_at, rowid LIMIT ?", now, limit);
+    return rows.map(deliveryFromRow);
   }
 
-  updateWebhook(id: string, patch: { attempts: number; nextAt: string; deliveredAt?: string | null; failedAt?: string | null; lastError?: string | null }) {
-    this.db
-      .query("UPDATE run_webhooks SET attempts = ?, next_at = ?, delivered_at = ?, failed_at = ?, last_error = ? WHERE id = ?")
-      .run(patch.attempts, patch.nextAt, patch.deliveredAt ?? null, patch.failedAt ?? null, patch.lastError ?? null, id);
+  async updateWebhook(id: string, patch: { attempts: number; nextAt: string; deliveredAt?: string | null; failedAt?: string | null; lastError?: string | null }) {
+    await this.db.run(
+      "UPDATE run_webhooks SET attempts = ?, next_at = ?, delivered_at = ?, failed_at = ?, last_error = ? WHERE id = ?",
+      patch.attempts, patch.nextAt, patch.deliveredAt ?? null, patch.failedAt ?? null, patch.lastError ?? null, id,
+    );
   }
 
-  webhooks(runId: string): WebhookDelivery[] {
-    return (this.db.query("SELECT * FROM run_webhooks WHERE run_id = ? ORDER BY created_at, rowid").all(runId) as Record<string, unknown>[]).map(deliveryFromRow);
+  async webhooks(runId: string): Promise<WebhookDelivery[]> {
+    return (await this.db.all("SELECT * FROM run_webhooks WHERE run_id = ? ORDER BY created_at, rowid", runId)).map(deliveryFromRow);
   }
 
   /** The run of a Sand session (the output tools find their run this way). */
-  bySession(sessionId: string): RunRecord | null {
-    const row = this.db.query("SELECT * FROM runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1").get(sessionId) as Record<string, unknown> | null;
+  async bySession(sessionId: string, db: Tx = this.db): Promise<RunRecord | null> {
+    const row = await db.get("SELECT * FROM runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1", sessionId);
     return row ? fromRow(row) : null;
   }
 
   /** Insert the run, or give the run of the same caller and key (then `created` is false). */
-  insert(run: RunRecord): { run: RunRecord; created: boolean } {
+  async insert(run: RunRecord): Promise<{ run: RunRecord; created: boolean }> {
     const fields = Object.keys(COLUMNS) as (keyof RunRecord)[];
-    const result = this.db
-      .query(`INSERT INTO runs (${fields.map((f) => COLUMNS[f]).join(", ")}) VALUES (${fields.map(() => "?").join(", ")}) ON CONFLICT (caller, idempotency_key) DO NOTHING`)
-      .run(...fields.map((f) => toRow(f, run[f])));
+    const result = await this.db.run(
+      `INSERT INTO runs (${fields.map((f) => COLUMNS[f]).join(", ")}) VALUES (${fields.map(() => "?").join(", ")}) ON CONFLICT (caller, idempotency_key) DO NOTHING`,
+      ...fields.map((f) => toRow(f, run[f])),
+    );
     if (result.changes === 1) return { run, created: true };
-    return { run: this.byKey(run.caller, run.idempotencyKey)!, created: false };
+    return { run: (await this.byKey(run.caller, run.idempotencyKey))!, created: false };
   }
 
-  get(id: string): RunRecord | null {
-    const row = this.db.query("SELECT * FROM runs WHERE id = ?").get(id) as Record<string, unknown> | null;
+  async get(id: string, db: Tx = this.db): Promise<RunRecord | null> {
+    const row = await db.get("SELECT * FROM runs WHERE id = ?", id);
     return row ? fromRow(row) : null;
   }
 
-  byKey(caller: string, key: string): RunRecord | null {
-    const row = this.db.query("SELECT * FROM runs WHERE caller = ? AND idempotency_key = ?").get(caller, key) as Record<string, unknown> | null;
+  async byKey(caller: string, key: string): Promise<RunRecord | null> {
+    const row = await this.db.get("SELECT * FROM runs WHERE caller = ? AND idempotency_key = ?", caller, key);
     return row ? fromRow(row) : null;
   }
 
-  update(id: string, patch: Partial<RunRecord>): RunRecord {
+  /** Change the fields of `patch` and give the run after the change: one statement (UPDATE … RETURNING). */
+  async update(id: string, patch: Partial<RunRecord>, db: Tx = this.db): Promise<RunRecord> {
     const fields = (Object.keys(patch) as (keyof RunRecord)[]).filter((f) => f !== "id");
-    if (fields.length > 0) {
-      this.db.query(`UPDATE runs SET ${fields.map((f) => `${COLUMNS[f]} = ?`).join(", ")} WHERE id = ?`).run(...fields.map((f) => toRow(f, patch[f])), id);
-    }
-    return this.get(id)!;
+    if (fields.length === 0) return (await this.get(id, db))!;
+    const [row] = await db.returning(`UPDATE runs SET ${fields.map((f) => `${COLUMNS[f]} = ?`).join(", ")} WHERE id = ? RETURNING *`, ...fields.map((f) => toRow(f, patch[f])), id);
+    return (row ? fromRow(row) : null)!;
   }
 
   /** Finished runs whose sandbox delete is to do or failed, with fewer than `maxAttempts` tries (for a sweep). */
-  cleanupDue(maxAttempts: number, limit = 100): RunRecord[] {
-    return (
-      this.db
-        .query("SELECT * FROM runs WHERE sandbox_cleanup IN ('pending', 'failed') AND sandbox_cleanup_attempts < ? ORDER BY finished_at, created_at LIMIT ?")
-        .all(maxAttempts, limit) as Record<string, unknown>[]
-    ).map(fromRow);
+  async cleanupDue(maxAttempts: number, limit = 100): Promise<RunRecord[]> {
+    const rows = await this.db.all("SELECT * FROM runs WHERE sandbox_cleanup IN ('pending', 'failed') AND sandbox_cleanup_attempts < ? ORDER BY finished_at, created_at LIMIT ?", maxAttempts, limit);
+    return rows.map(fromRow);
   }
 
   /** The runs that are not finished (for a sweep). */
-  active(limit = 100): RunRecord[] {
-    return (this.db.query("SELECT * FROM runs WHERE status IN ('queued', 'running', 'resuming') ORDER BY created_at LIMIT ?").all(limit) as Record<string, unknown>[]).map(fromRow);
+  async active(limit = 100): Promise<RunRecord[]> {
+    return (await this.db.all("SELECT * FROM runs WHERE status IN ('queued', 'running', 'resuming') ORDER BY created_at LIMIT ?", limit)).map(fromRow);
   }
 }

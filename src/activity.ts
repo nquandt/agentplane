@@ -105,21 +105,21 @@ const NOT_ACTIVITY = new Set(["user_message", "assistant_message", "reasoning", 
 
 export interface ActivityContext {
   /** When Agent Plane first saw each item. */
-  times: (itemIds: string[]) => Map<string, string>;
+  times: (itemIds: string[]) => Map<string, string> | Promise<Map<string, string>>;
   /** When Agent Plane first saw each item end (it records the time now for an item that it did not see end before). */
-  ends: (itemIds: string[]) => Map<string, string>;
+  ends: (itemIds: string[]) => Map<string, string> | Promise<Map<string, string>>;
 }
 
 /** The work of the agent in a transcript page, in seq order. */
-export function toActivity(transcript: SandTranscript, context: ActivityContext): Activity[] {
+export async function toActivity(transcript: SandTranscript, context: ActivityContext): Promise<Activity[]> {
   const entries = transcript.items.filter((entry) => !NOT_ACTIVITY.has(entry.item.kind));
   if (entries.length === 0) return [];
-  const times = context.times(entries.map((entry) => entry.item.id));
+  const times = await context.times(entries.map((entry) => entry.item.id));
   const ended = entries.filter((entry) => {
     const status = (entry.item as { status?: unknown }).status;
     return entry.item.kind === "notice" || statusOf(status) !== "running";
   });
-  const ends = context.ends(ended.map((entry) => entry.item.id));
+  const ends = await context.ends(ended.map((entry) => entry.item.id));
 
   return entries.map((entry) => {
     const item = entry.item as Record<string, unknown> & { kind: string; id: string };

@@ -3,7 +3,8 @@ import { createApi } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { checkAnswer, FakeSand } from "../src/sand.ts";
-import { ConversationStore } from "../src/store.ts";
+import type { ConversationStore } from "../src/store.ts";
+import { testStores } from "./test-db.ts";
 import { ENGINEERS, EXAMPLE, finishTurns, LAB_SPONSOR, LAB_TEAM, PERSON } from "./helpers.ts";
 
 const { registry } = loadRegistry(EXAMPLE);
@@ -24,8 +25,8 @@ let sand: FakeSand;
 let api: (request: Request) => Promise<Response>;
 
 /** The fake Sand is manual: the agent asks only when a test calls `sand.ask`, and a turn ends with `finishTurns`. */
-beforeEach(() => {
-  store = new ConversationStore(":memory:");
+beforeEach(async () => {
+  store = (await testStores()).conversations;
   sand = new FakeSand({ manual: true });
   api = createApi({ registry: () => registry, authenticate: devAuthenticator(), conversations: { store, sand, environment: "dev" } });
 });

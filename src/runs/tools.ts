@@ -78,21 +78,31 @@ export function outputState(output: JsonSchema, outputs: Record<string, unknown>
   return { outputs: set, missing, invalid: all, complete: missing.length === 0 && !all["/"] && Object.keys(all).length === 0 };
 }
 
-/** Set one field: check it against its part of the schema. Returns the answer text for the agent. */
-export function setOutput(store: RunStore, run: RunRecord, output: JsonSchema, name: string, value: unknown, now: string): { ok: boolean; text: string; run: RunRecord } {
+/**
+ * Set one field: check it against its part of the schema. Returns the answer text for the agent. The read of the
+ * run's outputs and their write are one transaction: two set calls at once (two fields) both stay, and a run that
+ * ended meanwhile is not changed.
+ */
+export async function setOutput(store: RunStore, run: RunRecord, output: JsonSchema, name: string, value: unknown, now: string): Promise<{ ok: boolean; text: string; run: RunRecord }> {
   const field = outputFields(output).find((entry) => entry.name === name);
   if (!field) return { ok: false, text: `set failed: "${name}" is not an output of this run`, run };
   const problems = validateJson(field.schema, value, `/${name}`);
-  const outputs = { ...(run.outputs ?? {}) };
-  const invalid = { ...(run.invalid ?? {}) };
-  if (problems.length > 0) {
-    invalid[name] = problems.slice(0, 20);
-  } else {
-    outputs[name] = value;
-    delete invalid[name];
-  }
-  // A tool call is activity of the session (the heartbeat of src/runs/engine.ts).
-  const next = store.update(run.id, { outputs, invalid, updatedAt: now, activityAt: now });
+  const result = await store.db.tx(async (tx) => {
+    const current = (await store.get(run.id, tx)) ?? run;
+    if (isTerminal(current.status)) return { ended: current };
+    const outputs = { ...(current.outputs ?? {}) };
+    const invalid = { ...(current.invalid ?? {}) };
+    if (problems.length > 0) {
+      invalid[name] = problems.slice(0, 20);
+    } else {
+      outputs[name] = value;
+      delete invalid[name];
+    }
+    // A tool call is activity of the session (the heartbeat of src/runs/engine.ts).
+    return { next: await store.update(run.id, { outputs, invalid, updatedAt: now, activityAt: now }, tx), outputs, invalid };
+  });
+  if ("ended" in result) return { ok: false, text: `set failed: the run has ended (${result.ended!.status}); outputs cannot change now`, run: result.ended! };
+  const { next, outputs, invalid } = result;
   const state = outputState(output, outputs, invalid);
   if (problems.length > 0) return { ok: false, text: `set failed: ${problems.slice(0, 20).join("; ")}. Fix the value and call set_${name} again.`, run: next };
   return { ok: true, text: `set ${name}. ${stateLine(state)}`, run: next };
@@ -177,7 +187,7 @@ export async function handleRunTools(request: Request, sessionId: string | null,
   }
   if (method === "ping") return rpc(id, {});
 
-  const run = sessionId ? options.store.bySession(sessionId) : null;
+  const run = sessionId ? await options.store.bySession(sessionId) : null;
   if (!run) return rpcError(id, -32001, sessionId ? "this Sand session is not an Agent Plane run" : "the x-sand-session header is missing");
   // The relay names the owner of the sandbox: it must be the run's (a second check besides the session).
   if (!principal) return rpcError(id, -32001, "the x-sand-principal header is missing");
@@ -202,7 +212,7 @@ export async function handleRunTools(request: Request, sessionId: string | null,
   if (!name.startsWith("set_")) return rpcError(id, -32602, `no tool "${name}"`);
   if (isTerminal(run.status)) return answer(`set failed: the run has ended (${run.status}); outputs cannot change now`, true);
   if (!("value" in args)) return answer(`set failed: give the output as "value"`, true);
-  const result = setOutput(options.store, run, output, name.slice(4), args.value, options.now().toISOString());
+  const result = await setOutput(options.store, run, output, name.slice(4), args.value, options.now().toISOString());
   options.onChange?.(result.run);
   return answer(result.text, !result.ok);
 }

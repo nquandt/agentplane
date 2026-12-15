@@ -8,6 +8,11 @@
 //
 // The image is in the GitHub Container Registry (ADR 0016): public, so the app pulls it with no credential.
 // The storage account allows a shared key: Azure Files uses SMB, and Litestream uses the key for Blob Storage.
+//
+// The store: by default the SQLite file with the handoff library and Litestream (the replica container). With dbUrl
+// (the profile's store.url) the app uses the sqliteless database over Hrana instead: it gets AGENTPLANE_DB_URL and
+// AGENTPLANE_DB_TOKEN (a secret) and none of the file store's settings. The share stays (the agent registry), and so
+// do the storage account and its replica container (a rollback to the file store restores from them).
 
 param location string = resourceGroup().location
 @description('The storage account name: "agentplanest<suffix>".')
@@ -52,11 +57,17 @@ param webhookSecrets object = {}
 param platformStatusKey string = ''
 @description('Optional: the dashboard IDs (64 hex each, commas). Used only with platformStatusKey.')
 param platformDashboardIds string = ''
+@description('Optional: the sqliteless database, https://<host>/<db>/ (the profile\'s store.url). Empty: the file store (SQLite file, handoff, Litestream).')
+param dbUrl string = ''
+@secure()
+@description('The bearer token of the database at dbUrl (from AGENTPLANE_DB_TOKEN of the deploy). Used only with dbUrl.')
+param dbToken string = ''
 
 var tags = { product: 'agentplane' }
 var replicaPath = 'agentplane'
 var imageRepository = 'ghcr.io/nquandt/agentplane'
 var statusOn = !empty(platformStatusKey) && !empty(platformDashboardIds)
+var sqliteless = !empty(dbUrl)
 
 // == Base resources
 
@@ -159,6 +170,21 @@ var runEnv = concat(
   empty(webhooks) ? [] : [{ name: 'AGENTPLANE_WEBHOOKS', value: webhooks }],
   map(webhookSecrets.?list ?? [], s => { name: s.env, secretRef: s.secret })
 )
+// The store's settings: the sqliteless database, or the file with the handoff library and Litestream.
+var storeEnv = sqliteless
+  ? [
+      { name: 'AGENTPLANE_DB_URL', value: dbUrl }
+      { name: 'AGENTPLANE_DB_TOKEN', secretRef: 'agentplane-db-token' }
+    ]
+  : [
+      { name: 'AGENTPLANE_DB', value: '/var/lib/agentplane/agentplane.db' }
+      { name: 'AGENTPLANE_LEGACY_DB', value: '/data/agentplane.db' }
+      { name: 'AGENTPLANE_REPLICA_ACCOUNT', value: storageName }
+      { name: 'AGENTPLANE_REPLICA_CONTAINER', value: replicaContainerName }
+      { name: 'AGENTPLANE_REPLICA_PATH', value: replicaPath }
+      { name: 'LITESTREAM_REPLICA_URL', value: 'abs://${storageName}@${replicaContainerName}/${replicaPath}' }
+      { name: 'LITESTREAM_AZURE_ACCOUNT_KEY', secretRef: 'litestream-account-key' }
+    ]
 var statusEnv = statusOn
   ? [
       { name: 'PLATFORM_STATUS_KEY', secretRef: 'platform-status-key' }
@@ -187,12 +213,15 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
       secrets: concat(
         statusOn ? [{ name: 'platform-status-key', value: platformStatusKey }] : [],
         map(webhookSecrets.?list ?? [], s => { name: s.secret, value: s.value }),
-        [{ name: 'litestream-account-key', value: storageExisting!.listKeys().keys[0].value }]
+        sqliteless
+          ? [{ name: 'agentplane-db-token', value: dbToken }]
+          : [{ name: 'litestream-account-key', value: storageExisting!.listKeys().keys[0].value }]
       )
     }
     template: {
       // Scale to zero: no request for the cooldown (300 s, the default of the platform), no replica. The database is
-      // local; the Blob lease elects one writer. The registry remains on the file share and maxReplicas stays one.
+      // local (the Blob lease elects one writer) or on sqliteless. The registry remains on the file share. maxReplicas
+      // stays one: the write lock, the sweeps and the webhook pass are of one process (README, "The two stores").
       scale: {
         minReplicas: 0
         maxReplicas: 1
@@ -217,13 +246,9 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
               { name: 'AGENTPLANE_REGISTRY', value: '/data/registry' }
               { name: 'AGENTPLANE_VERSION', value: imageTag }
               { name: 'AGENTPLANE_ENVIRONMENT', value: 'dev' }
-              { name: 'AGENTPLANE_DB', value: '/var/lib/agentplane/agentplane.db' }
-              { name: 'AGENTPLANE_LEGACY_DB', value: '/data/agentplane.db' }
-              { name: 'AGENTPLANE_REPLICA_ACCOUNT', value: storageName }
-              { name: 'AGENTPLANE_REPLICA_CONTAINER', value: replicaContainerName }
-              { name: 'AGENTPLANE_REPLICA_PATH', value: replicaPath }
-              { name: 'LITESTREAM_REPLICA_URL', value: 'abs://${storageName}@${replicaContainerName}/${replicaPath}' }
-              { name: 'LITESTREAM_AZURE_ACCOUNT_KEY', secretRef: 'litestream-account-key' }
+            ],
+            storeEnv,
+            [
               { name: 'AGENTPLANE_TENANT_ID', value: tenantId }
               { name: 'AGENTPLANE_CLIENT_ID', value: clientId }
               { name: 'AGENTPLANE_SAND_URL', value: sandUrl }

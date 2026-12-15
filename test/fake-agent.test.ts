@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { CONFORMANCE_SERVICE, CONFORMANCE_SUITE_REGISTRY, conformanceRegistry } from "../scripts/conformance-registry.ts";
@@ -6,7 +6,8 @@ import { createApi, type Api } from "../src/api.ts";
 import { devAuthenticator } from "../src/auth.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { conformanceOutputs, fakeRunAgent } from "../src/runs/fake-agent.ts";
-import { RunStore } from "../src/runs/store.ts";
+import type { RunStore } from "../src/runs/store.ts";
+import { testStores } from "./test-db.ts";
 import { FakeSand } from "../src/sand.ts";
 import { ConversationStore } from "../src/store.ts";
 import { CONFORMANCE_INPUT_SCHEMA, CONFORMANCE_OUTPUT_SCHEMA } from "../vendor/footing/agent-run-contract/src/conformance.ts";
@@ -24,15 +25,16 @@ let runs: RunStore;
 let api: Api;
 let ids: number;
 
-function setup(tools: boolean) {
-  runs = new RunStore(":memory:");
+async function setup(tools: boolean) {
+  const stores = await testStores();
+  runs = stores.runs;
   ids = 0;
   const agent = fakeRunAgent({ registry: () => registry, store: () => runs, tools: () => (tools ? { caller: SAND } : undefined), api: () => api });
   sand = new FakeSand({ manual: true, hold: agent.hold, answer: async (prompt) => (await agent.answer(prompt)) ?? null });
   api = createApi({
     registry: () => registry,
     authenticate: devAuthenticator(),
-    conversations: { store: new ConversationStore(), sand, environment: "dev" },
+    conversations: { store: stores.conversations, sand, environment: "dev" },
     runs: {
       store: runs,
       now: () => new Date("2026-12-09T10:00:00.000Z"),
@@ -41,7 +43,9 @@ function setup(tools: boolean) {
     },
   });
 }
-beforeEach(() => setup(true));
+beforeEach(async () => await setup(true));
+// The background cleanups end in the test that started them: the next test may share the database (test-db.ts).
+afterEach(async () => await api.settleRuns());
 
 async function call(method: string, path: string, body?: unknown, key = "key-1") {
   const headers: Record<string, string> = { ...SUITE, "idempotency-key": key };
@@ -50,7 +54,7 @@ async function call(method: string, path: string, body?: unknown, key = "key-1")
   return { status: response.status, body: (await response.json()) as any };
 }
 const start = (metadata: Record<string, string>, key = "key-1") => call("POST", "/v1/runs", { agent: "conformance", persona: "sum", input: INPUT, metadata }, key);
-const sessionOf = (id: string) => runs.get(id)!.sessionId!;
+const sessionOf = async (id: string) => (await runs.get(id))!.sessionId!;
 
 describe("the suite's registry", () => {
   test("loads with no errors, and its schemas are the suite's", () => {
@@ -69,20 +73,20 @@ describe("the fake Sand's run agent", () => {
   test("it sets the outputs through the output tools, and the run succeeds", async () => {
     const created = await start({ scenario: "typed-run" });
     expect(created.status).toBe(202);
-    expect(runs.get("run_1")!.outputs ?? {}).toEqual({});
-    await sand.finish(sessionOf("run_1"));
+    expect((await runs.get("run_1"))!.outputs ?? {}).toEqual({});
+    await sand.finish((await sessionOf("run_1")));
     // The outputs came through the tools, before anything read the run.
-    expect(runs.get("run_1")!.outputs).toEqual(conformanceOutputs(INPUT));
+    expect((await runs.get("run_1"))!.outputs).toEqual(conformanceOutputs(INPUT));
     const { body } = await call("GET", "/v1/runs/run_1");
     expect(body).toMatchObject({ status: "succeeded", outputs: { sum: 19 }, missing: [], invalid: [], result: { output: { sum: 19 } } });
-    const items = [...sand.sessions.get(sessionOf("run_1"))!.items.values()].map((entry) => entry.item as { kind: string; text?: string });
+    const items = [...sand.sessions.get((await sessionOf("run_1")))!.items.values()].map((entry) => entry.item as { kind: string; text?: string });
     expect(items.at(-1)).toEqual(expect.objectContaining({ kind: "assistant_message", text: "Done: the outputs are set (a fake answer)." }));
   });
 
   test("without the output tools it gives the outputs as its last message", async () => {
-    setup(false);
+    await setup(false);
     await start({ scenario: "typed-run" });
-    await sand.finish(sessionOf("run_1"));
+    await sand.finish((await sessionOf("run_1")));
     const { body } = await call("GET", "/v1/runs/run_1");
     expect(body).toMatchObject({ status: "succeeded", result: { output: conformanceOutputs(INPUT) } });
   });
@@ -98,7 +102,7 @@ describe("the fake Sand's run agent", () => {
       runs: { store: runs, newId: () => `run_${++ids}`, tools: { gateway: "agentplane-runs", caller: SAND } },
     });
     await start({ scenario: "cancel" });
-    const prompt = sand.sessions.get(sessionOf("run_1"))!.prompts[0]!;
+    const prompt = sand.sessions.get((await sessionOf("run_1")))!.prompts[0]!;
     expect(prompt.status).toBe("processing");
     expect(prompt.timer).toBeUndefined();
     const cancelled = await call("POST", "/v1/runs/run_1/cancel");

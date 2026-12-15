@@ -12,6 +12,15 @@
  * The profile (JSON, outside the repository; examples/deploy-profile.json) has the tenant's values: there are no
  * defaults. A missing required field stops the deploy before any change, and names the field.
  *
+ * The store: by default the SQLite file with the handoff library and Litestream (the share and the container "sqlite" of
+ * the storage account). The other store, sqliteless (README, "The two stores"): the profile field
+ * `store: { "url": "https://<host>/<db>/" }`. Its token is never in the profile: the deploy reads it from the variable
+ * AGENTPLANE_DB_TOKEN (missing: exit 2, no change) and gives it to the app as a secret. With it, the app gets
+ * AGENTPLANE_DB_URL and AGENTPLANE_DB_TOKEN and none of the file store's settings (no local file, replica, legacy file
+ * or Litestream variables, no storage account key). The storage account and the share stay: the share has the agent
+ * registry, and a rollback to the file store (a profile without store) uses the replica again. `--base-only` does not
+ * read the store.
+ *
  * Optional: PLATFORM_STATUS_KEY (a secret) and PLATFORM_DASHBOARD_IDS put Agent Plane's status on the platform
  * dashboard (src/status.ts). Without both, nothing changes. A webhook caller's `secretEnv` (profile `webhooks`) names a
  * variable that the deploy reads from its own environment and gives to the app as a container app secret.
@@ -54,6 +63,8 @@ export interface WebhookCallerSetting {
 export type Profile = { [K in (typeof REQUIRED_FIELDS)[number]]: string } & { [K in (typeof OPTIONAL_FIELDS)[number]]?: string } & {
   /** AGENTPLANE_WEBHOOKS, as JSON (a list), or the same list as a string. */
   webhooks?: WebhookCallerSetting[];
+  /** The sqliteless store (AGENTPLANE_DB_URL). Not set: the file store. Never a token. */
+  store?: { url: string };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,12 +79,16 @@ export function readProfile(profile: unknown): Profile {
     throw new Error(`a profile is required: --config <file> (JSON; examples/deploy-profile.json). It needs ${REQUIRED_FIELDS.join(", ")}`);
   }
   if (typeof profile !== "object" || profile === null || Array.isArray(profile)) throw new Error("the profile must be a JSON object");
-  const known = new Set<string>([...REQUIRED_FIELDS, ...OPTIONAL_FIELDS, "webhooks"]);
+  const known = new Set<string>([...REQUIRED_FIELDS, ...OPTIONAL_FIELDS, "webhooks", "store"]);
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(profile)) {
     if (!known.has(key)) throw new Error(`the profile has an unknown field "${key}"`);
     if (key === "webhooks") {
       result.webhooks = readWebhooks(value);
+      continue;
+    }
+    if (key === "store") {
+      result.store = { url: readStore(value) };
       continue;
     }
     if (typeof value !== "string" || value === "") throw new Error(`the profile field "${key}" must be a string that is not empty`);
@@ -100,6 +115,51 @@ export function readProfile(profile: unknown): Profile {
   }
   return read;
 }
+
+/** The profile field store: { "url": "https://<host>/<db>/" }, the sqliteless database. A token is refused. */
+function readStore(value: unknown): string {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error('the profile field "store" must be an object { "url": "https://<host>/<db>/" }');
+  for (const key of Object.keys(value)) {
+    if (key === "token" || key === "authToken") {
+      throw new Error(`the profile field "store.${key}" is refused: the token is never in the profile; give it in the environment variable AGENTPLANE_DB_TOKEN`);
+    }
+    if (key !== "url") throw new Error(`the profile field "store" has an unknown field "${key}"`);
+  }
+  const text = (value as { url?: unknown }).url;
+  let url: URL;
+  try {
+    if (typeof text !== "string") throw new Error();
+    url = new URL(text);
+  } catch {
+    throw new Error('the profile field "store.url" must be the HTTPS URL of the sqliteless database, for example "https://<host>/agentplane/"');
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || text.includes("?") || text.includes("#")) {
+    throw new Error('the profile field "store.url" must be an HTTPS URL without credentials, query or fragment');
+  }
+  if (url.pathname === "/" || !url.pathname.endsWith("/")) {
+    throw new Error('the profile field "store.url" must name the database with a path that ends with "/", for example "https://<host>/agentplane/"');
+  }
+  return text as string;
+}
+
+/**
+ * The sqliteless store of the deploy: the profile's store.url and the token from the deploy's environment
+ * (AGENTPLANE_DB_TOKEN; the release workflow gives the secret). Null for the file store and for --base-only. A missing
+ * token is a StoreTokenError (exit 2). The token is never in a message.
+ */
+export function storeSettings(profile: Profile, env: Record<string, string | undefined>, baseOnly: boolean): { url: string; token: string } | null {
+  if (!profile.store || baseOnly) return null;
+  const token = env.AGENTPLANE_DB_TOKEN?.trim() ?? "";
+  if (!token) {
+    throw new StoreTokenError(
+      "the profile sets store.url (sqliteless), but the environment variable AGENTPLANE_DB_TOKEN is missing or empty: set it to the bearer token of the database (it is never in the profile)",
+    );
+  }
+  return { url: profile.store.url, token };
+}
+
+/** The deploy's environment has no token for the profile's store: exit 2, before any change. */
+export class StoreTokenError extends Error {}
 
 /** The webhooks of a profile: a list (or its JSON text) of { caller, hosts, audience, secretEnv? }; never a secret. */
 function readWebhooks(value: unknown): WebhookCallerSetting[] {
@@ -246,6 +306,8 @@ export function templateParameters(input: {
   tag: string;
   status: { key: string; ids: string } | null;
   webhooks?: { json: string; secrets: WebhookSecret[] };
+  /** The sqliteless store (storeSettings). Not set: the file store, and no store parameter (the file as before). */
+  store?: { url: string; token: string } | null;
 }): Record<string, { value: string | boolean | { list: WebhookSecret[] } }> {
   const { profile, names } = input;
   const parameters: Record<string, string | boolean | { list: WebhookSecret[] }> = {
@@ -269,6 +331,10 @@ export function templateParameters(input: {
     platformStatusKey: input.status?.key ?? "",
     platformDashboardIds: input.status?.ids ?? "",
   };
+  if (input.store) {
+    parameters.dbUrl = input.store.url;
+    parameters.dbToken = input.store.token;
+  }
   return Object.fromEntries(Object.entries(parameters).map(([name, value]) => [name, { value }]));
 }
 
@@ -285,6 +351,14 @@ async function main(argv: string[]): Promise<number> {
   const options = parseArgs(argv);
   const profile = readProfile(options.config ? await Bun.file(options.config).json() : undefined);
   const webhooks = options.baseOnly ? undefined : webhookSettings(profile, process.env);
+  let store: { url: string; token: string } | null;
+  try {
+    store = storeSettings(profile, process.env, options.baseOnly);
+  } catch (error) {
+    if (!(error instanceof StoreTokenError)) throw error;
+    console.error(`deploy: ${error.message}`);
+    return 2;
+  }
   const root = join(import.meta.dir, "..");
   process.chdir(root);
   const rg = ["--resource-group", profile.resourceGroup];
@@ -302,6 +376,7 @@ async function main(argv: string[]): Promise<number> {
 
   console.log(`deploy: ${options.baseOnly ? "base resources" : `app ${tag}`} in ${profile.resourceGroup} (storage ${names.storage})`);
   if (statusOn) console.log(`deploy: platform status on (dashboard IDs: ${statusOn.ids})`);
+  if (store) console.log(`deploy: the store is sqliteless at ${store.url} (the token is a secret of the app); the storage account and the share stay (the registry; a rollback)`);
   if (webhooks?.json) console.log(`deploy: run webhooks for ${profile.webhooks!.length} caller(s), ${webhooks.secrets.length} secret(s) by name: ${webhooks.secrets.map((s) => s.env).join(", ") || "none"}`);
 
   if (options.baseOnly) {
@@ -319,10 +394,11 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
-  // A relative path: az on Windows does not read a POSIX path. The file has the status key and the webhook secrets:
+  // A relative path: az on Windows does not read a POSIX path. The file has the status key, the webhook secrets and the
+  // store's token:
   // remove it in every case.
   const parametersFile = `.deploy-parameters-${crypto.randomUUID()}.json`;
-  const parameters = templateParameters({ profile, names, baseOnly: options.baseOnly, tag, status: statusOn, webhooks });
+  const parameters = templateParameters({ profile, names, baseOnly: options.baseOnly, tag, status: statusOn, webhooks, store });
   await Bun.write(parametersFile, JSON.stringify({ $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#", contentVersion: "1.0.0.0", parameters }));
   try {
     const deployment = [...rg, "--name", options.baseOnly ? "agentplane-base" : "agentplane-app", "--template-file", "infra/main.bicep", "--parameters", `@${parametersFile}`];

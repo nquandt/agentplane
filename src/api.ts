@@ -268,12 +268,12 @@ function publicView(agent: AgentDefinition) {
  * every signed-in caller. No identity (Entra agent ID, Sand identity, GitHub App, Teams bot), no elevation. The text
  * of the session instructions only for a caller who may invoke or maintain the agent, or an auditor.
  */
-function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller, options: { environment?: string; gateway: string; names: (principals: string[]) => Map<string, string | null> }) {
+function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller, options: { environment?: string; gateway: string; names: Map<string, string | null> }) {
   const invoke = canInvoke(registry, agent.id, caller);
   const maintain = canMaintain(registry, agent.id, caller);
   const readInstructions = invoke.allow || maintain.allow || caller.roles.includes(AUDITOR_ROLE);
   const users = (ids: string[]) => ids.map((id) => `user:${id}`);
-  const names = options.names([...users(agent.sponsors), ...users(agent.maintainers.users), ...users(agent.invoke.users)]);
+  const { names } = options;
   const people = (ids: string[]) => users(ids).map((principal) => ({ principal, name: names.get(principal) ?? null }));
   const principals = (list: Principals) => ({
     people: people(list.users),
@@ -398,9 +398,18 @@ export function createApi(options: ApiOptions): Api {
   }
 
   /** The view of a conversation for its readers. The Sand references stay inside Agent Plane. */
-  function view(registry: Registry, conversation: Conversation) {
+  async function view(registry: Registry, conversation: Conversation) {
+    return (await views(registry, [conversation]))[0]!;
+  }
+
+  /** The views of conversations: the names of all their people in one read. */
+  async function views(registry: Registry, list: Conversation[]) {
     const { store } = conversations();
-    const names = store.names([conversation.createdBy, ...conversation.members, ...conversation.actors]);
+    const names = await store.names(list.flatMap((conversation) => [conversation.createdBy, ...conversation.members, ...conversation.actors]));
+    return list.map((conversation) => viewOf(registry, conversation, names));
+  }
+
+  function viewOf(registry: Registry, conversation: Conversation, names: Map<string, string | null>) {
     return {
       id: conversation.id,
       kind: conversation.kind,
@@ -420,8 +429,8 @@ export function createApi(options: ApiOptions): Api {
   }
 
   /** A Caller for a principal that is not the caller, from its last sign-in. Unknown groups fail closed. */
-  function callerOf(principal: string): Caller {
-    const record = conversations().store.person(principal);
+  async function callerOf(principal: string): Promise<Caller> {
+    const record = await conversations().store.person(principal);
     return {
       principal,
       name: record?.name ?? null,
@@ -435,7 +444,7 @@ export function createApi(options: ApiOptions): Api {
   }
 
   /** A new member of a chat must be a person who can invoke the agent. */
-  function checkMember(registry: Registry, agentId: string, value: string): string {
+  async function checkMember(registry: Registry, agentId: string, value: string): Promise<string> {
     let principal: string;
     try {
       principal = parsePrincipal(value);
@@ -443,7 +452,7 @@ export function createApi(options: ApiOptions): Api {
       throw new HttpError(400, "invalid", cause instanceof Error ? cause.message : String(cause));
     }
     if (!principal.startsWith("user:")) throw new HttpError(400, "invalid", "a member of a chat is a person (user:<object ID>)");
-    const decision = canInvoke(registry, agentId, callerOf(principal));
+    const decision = canInvoke(registry, agentId, await callerOf(principal));
     if (!decision.allow) {
       const why = decision.reason === "groups_overage" ? "Agent Plane does not know the groups of this person (they must sign in once)" : decision.message;
       throw new HttpError(403, "member_cannot_invoke", `${principal} cannot invoke "${agentId}": ${why}`);
@@ -452,8 +461,8 @@ export function createApi(options: ApiOptions): Api {
   }
 
   /** Read a conversation. A refusal looks like a missing record: a reader must not learn that it exists. */
-  function readable(registry: Registry, caller: Caller, id: string): { conversation: Conversation; agent: AgentDefinition } {
-    const conversation = conversations().store.get(id);
+  async function readable(registry: Registry, caller: Caller, id: string): Promise<{ conversation: Conversation; agent: AgentDefinition }> {
+    const conversation = await conversations().store.get(id);
     if (!conversation || !canRead(registry, conversation, caller).allow) throw new HttpError(404, "not_found", "no such conversation");
     const agent = registry.agents.get(conversation.agentId);
     if (!agent) throw new HttpError(404, "not_found", "no such conversation");
@@ -466,7 +475,7 @@ export function createApi(options: ApiOptions): Api {
     const { sand, store } = conversations();
     // A thread's cursor can be between two transcript seqs (a stored message's seq): Sand's cursor is the whole part.
     const result = await sand.transcript({ identity: sandIdentity(agent, conversation.environment), sessionId: conversation.sandSessionId, after: Math.floor(after), actor: caller.principal });
-    store.setState(conversation.id, { status: conversationStatus(result), sandLastSeq: result.lastSeq });
+    await store.setState(conversation.id, { status: conversationStatus(result), sandLastSeq: result.lastSeq });
     return result;
   }
 
@@ -481,7 +490,9 @@ export function createApi(options: ApiOptions): Api {
         await transcript(conversation, agent, caller, conversation.sandLastSeq).catch(() => undefined);
       }),
     );
-    return stale.length ? list.map((conversation) => store.get(conversation.id) ?? conversation) : list;
+    if (!stale.length) return list;
+    const fresh = new Map((await Promise.all(stale.map((conversation) => store.get(conversation.id)))).flatMap((conversation) => (conversation ? [[conversation.id, conversation] as const] : [])));
+    return list.map((conversation) => fresh.get(conversation.id) ?? conversation);
   }
 
   async function createConversation(
@@ -494,12 +505,12 @@ export function createApi(options: ApiOptions): Api {
     if (!decision.allow) refuse(decision);
     const agent = registry.agents.get(input.agentId)!;
 
-    const existing = store.findCreated(caller.principal, input.clientRequestId);
+    const existing = await store.findCreated(caller.principal, input.clientRequestId);
     if (existing) {
       if (existing.agentId !== input.agentId || existing.kind !== input.kind) {
         throw new HttpError(409, "conflict", "this clientRequestId was used for another conversation");
       }
-      return json({ conversation: view(registry, existing), created: false });
+      return json({ conversation: await view(registry, existing), created: false });
     }
 
     // No persona chosen: the agent's first persona (the web app's "Default").
@@ -508,7 +519,8 @@ export function createApi(options: ApiOptions): Api {
     const agentInstructions = registry.instructions.get(instructionsKey(agent.id, persona?.id));
     const instructions = input.kind === "thread" ? threadInstructions(agentInstructions) : agentInstructions;
     const servers = mcpServers(agent, conversations().gateway || "default");
-    const members = [...new Set((input.members ?? []).map((member) => checkMember(registry, input.agentId, member)))].filter((member) => member !== caller.principal);
+    const checked = await Promise.all((input.members ?? []).map((member) => checkMember(registry, input.agentId, member)));
+    const members = [...new Set(checked)].filter((member) => member !== caller.principal);
     const identity = sandIdentity(agent, environment);
     // The default title is not the first message: the store keeps no message text (Sand's transcript has it).
     const title = input.title ?? (input.kind === "chat" ? `Chat with ${agent.displayName}` : `Thread with ${agent.displayName}`);
@@ -534,7 +546,7 @@ export function createApi(options: ApiOptions): Api {
     });
     let conversation: Conversation;
     try {
-      conversation = store.create({
+      conversation = await store.create({
         kind: input.kind,
         agentId: input.agentId,
         team: agent.team,
@@ -550,19 +562,19 @@ export function createApi(options: ApiOptions): Api {
       });
     } catch (cause) {
       // A concurrent retry made it first: Sand gave both the same session, so give the first record.
-      const raced = store.findCreated(caller.principal, input.clientRequestId);
+      const raced = await store.findCreated(caller.principal, input.clientRequestId);
       if (!raced) throw cause;
-      return json({ conversation: view(registry, raced), created: false });
+      return json({ conversation: await view(registry, raced), created: false });
     }
     if (input.kind === "thread") {
       // The first message of a thread is addressed to the agent: the web app starts a thread with an @mention of it.
-      const first = store.addThreadMessage({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, content: input.content, addressed: true });
+      const first = await store.addThreadMessage({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, content: input.content, addressed: true });
       await deliver(conversation, agent, caller, first, requestId);
-      return json({ conversation: view(registry, store.get(conversation.id)!), created: true }, 201);
+      return json({ conversation: await view(registry, (await store.get(conversation.id))!), created: true }, 201);
     }
     const { promptId } = await sand.sendPrompt({ identity, sessionId: ref.sessionId, actor: caller.principal, actorName: caller.name, content: input.content, clientRequestId: requestId });
-    store.recordInput({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, sandPromptId: promptId });
-    return json({ conversation: view(registry, store.get(conversation.id)!), created: true }, 201);
+    await store.recordInput({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, sandPromptId: promptId });
+    return json({ conversation: await view(registry, (await store.get(conversation.id))!), created: true }, 201);
   }
 
   /**
@@ -573,8 +585,8 @@ export function createApi(options: ApiOptions): Api {
   async function deliver(conversation: Conversation, agent: AgentDefinition, caller: Caller, message: ThreadMessage, requestId: string): Promise<string> {
     const { store, sand } = conversations();
     if (message.sandPromptId) return message.sandPromptId;
-    const earlier = store.contextOf(conversation.id, message.id);
-    const names = store.names([message.actor, ...earlier.map((entry) => entry.actor)]);
+    const earlier = await store.contextOf(conversation.id, message.id);
+    const names = await store.names([message.actor, ...earlier.map((entry) => entry.actor)]);
     const context = (entry: ThreadMessage): ContextMessage => ({
       name: (entry.actor === caller.principal ? caller.name : null) ?? names.get(entry.actor) ?? entry.actor,
       at: promptTime(entry.createdAt),
@@ -591,11 +603,11 @@ export function createApi(options: ApiOptions): Api {
         clientRequestId: requestId,
       }));
     } catch (cause) {
-      store.dropThreadMessage(conversation.id, message.id);
+      await store.dropThreadMessage(conversation.id, message.id);
       throw cause;
     }
-    store.recordInput({ conversationId: conversation.id, actor: caller.principal, clientRequestId: message.clientRequestId, sandPromptId: promptId });
-    store.setThreadPrompt(conversation.id, message.id, promptId);
+    await store.recordInput({ conversationId: conversation.id, actor: caller.principal, clientRequestId: message.clientRequestId, sandPromptId: promptId });
+    await store.setThreadPrompt(conversation.id, message.id, promptId);
     return promptId;
   }
 
@@ -606,27 +618,27 @@ export function createApi(options: ApiOptions): Api {
   async function sendToThread(caller: Caller, conversation: Conversation, agent: AgentDefinition, input: z.infer<typeof MessageBody>) {
     const { store } = conversations();
     const requestId = await sandRequestId(`${conversation.id}\n${caller.principal}`, input.clientRequestId);
-    const answer = (message: ThreadMessage, created: boolean) => ({
-      input: message.sandPromptId ? store.findInput(conversation.id, caller.principal, input.clientRequestId) : null,
+    const answer = async (message: ThreadMessage, created: boolean) => ({
+      input: message.sandPromptId ? await store.findInput(conversation.id, caller.principal, input.clientRequestId) : null,
       message: threadMessageView(message, caller.name),
       created,
     });
-    const found = store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId);
+    const found = await store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId);
     if (found) {
       // A retry of a message that mentions the agent and that Sand did not get yet sends it.
       if (found.addressed && !found.sandPromptId) {
         await deliver(conversation, agent, caller, found, requestId);
         notify(conversation.id);
       }
-      return answer(store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId)!, false);
+      return answer((await store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId))!, false);
     }
     // The last transcript seq first (one read), so that the message comes after the agent's last item.
     await transcript(conversation, agent, caller, conversation.sandLastSeq).catch(() => undefined);
     const addressed = mentionsAgent(input.content, agent);
-    let message = store.addThreadMessage({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, content: input.content, addressed });
+    let message = await store.addThreadMessage({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, content: input.content, addressed });
     if (message.addressed && !message.sandPromptId) {
       await deliver(conversation, agent, caller, message, requestId);
-      message = store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId)!;
+      message = (await store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId))!;
     }
     notify(conversation.id);
     return answer(message, true);
@@ -639,8 +651,9 @@ export function createApi(options: ApiOptions): Api {
     if (!write.allow) refuse(write);
     const input = await body(request, MessageBody);
     // A thread's message; a retry of a thread's message from before 0.6.0 (a receipt and no stored message) is as before.
-    const legacy = () => !!store.findInput(conversation.id, caller.principal, input.clientRequestId) && !store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId);
-    if (conversation.kind === "thread" && !legacy()) {
+    const legacy = async () =>
+      !!(await store.findInput(conversation.id, caller.principal, input.clientRequestId)) && !(await store.findThreadMessage(conversation.id, caller.principal, input.clientRequestId));
+    if (conversation.kind === "thread" && !(await legacy())) {
       return sendToThread(caller, conversation, agent, input);
     }
     const message = (promptId: string, at: string): Message => ({
@@ -651,7 +664,7 @@ export function createApi(options: ApiOptions): Api {
       text: input.content,
       status: "working",
     });
-    const found = store.findInput(conversation.id, caller.principal, input.clientRequestId);
+    const found = await store.findInput(conversation.id, caller.principal, input.clientRequestId);
     if (found) return { input: found, message: message(found.sandPromptId, found.createdAt), created: false };
     const { promptId } = await sand.sendPrompt({
       identity: sandIdentity(agent, conversation.environment),
@@ -661,7 +674,7 @@ export function createApi(options: ApiOptions): Api {
       content: input.content,
       clientRequestId: await sandRequestId(`${conversation.id}\n${caller.principal}`, input.clientRequestId),
     });
-    const receipt = store.recordInput({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, sandPromptId: promptId });
+    const receipt = await store.recordInput({ conversationId: conversation.id, actor: caller.principal, clientRequestId: input.clientRequestId, sandPromptId: promptId });
     notify(conversation.id);
     return { input: receipt, message: message(promptId, receipt.createdAt), created: true };
   }
@@ -695,7 +708,7 @@ export function createApi(options: ApiOptions): Api {
       if (cause instanceof SandError && cause.status === 409) throw new HttpError(409, "not_working", "the agent is not working");
       throw cause;
     }
-    store.recordInterrupt(conversation.id, running.id, caller.principal);
+    await store.recordInterrupt(conversation.id, running.id, caller.principal);
     notify(conversation.id);
     return { interrupted: true, promptId: running.id };
   }
@@ -790,9 +803,9 @@ export function createApi(options: ApiOptions): Api {
     let known: string | null = null;
     for (;;) {
       const page = await transcript(conversation, agent, caller, after);
-      const inputs = store.inputsByPrompt(conversation.id);
+      // The receipts, the interrupts and a thread's stored messages: one read.
+      const { inputs, interrupts: stopped, threadMessages } = await store.transcriptState(conversation.id);
       const receipts = new Map([...inputs].map(([promptId, receipt]) => [promptId, { actor: receipt.actor, createdAt: receipt.createdAt }]));
-      const stopped = store.interrupts(conversation.id);
       const lastPromptId = [...inputs.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1)?.sandPromptId ?? null;
       const questions = await openQuestions(conversation, agent, caller, page);
       const turn = turnState(page, stopped, lastPromptId, questions.length > 0);
@@ -801,9 +814,9 @@ export function createApi(options: ApiOptions): Api {
       const changed = known === null ? conversationStatus(page) !== conversation.status : state !== known;
       known = state;
       // A thread: the people's messages are the stored ones (all those with a prompt hide the prompt's item).
-      const stored = conversation.kind === "thread" ? store.threadMessages(conversation.id) : [];
+      const stored = conversation.kind === "thread" ? threadMessages : [];
       const hidePrompts = new Set(stored.flatMap((message) => (message.sandPromptId ? [message.sandPromptId] : [])));
-      const list = toMessages(page, {
+      const list = await toMessages(page, {
         agent: agentRef,
         names: (principals) => store.names(principals),
         times: (ids) => store.firstSeen(conversation.id, ids),
@@ -814,20 +827,20 @@ export function createApi(options: ApiOptions): Api {
       // A message that mentions the agent and that Sand did not take yet is not shown (it gets the prompt's ID).
       const shown = stored.filter((message) => message.seq > after && (!message.addressed || message.sandPromptId));
       if (shown.length > 0) {
-        const names = store.names(shown.map((message) => message.actor));
+        const names = await store.names(shown.map((message) => message.actor));
         list.push(...shown.map((message) => threadMessageView(message, names.get(message.actor) ?? null, page, new Set(stopped.keys()))));
         list.sort((a, b) => a.seq - b.seq);
       }
       // The agent's work: tool calls and notices. Their times are this read's time when they are new.
       const at = store.timestamp();
-      const activity = toActivity(page, {
+      const activity = await toActivity(page, {
         times: (ids) => store.firstSeen(conversation.id, ids, at),
         ends: (ids) => store.endedAt(conversation.id, ids, at),
       });
       const left = until - Date.now();
       if (changed || list.some((message) => message.seq > after) || activity.length > 0 || left <= 0 || request.signal.aborted) {
         const cursor = Math.max(after, page.lastSeq, ...list.map((message) => message.seq));
-        return json({ messages: list, activity, turn, questions, cursor, conversation: view(registry, store.get(conversation.id)!) });
+        return json({ messages: list, activity, turn, questions, cursor, conversation: await view(registry, (await store.get(conversation.id))!) });
       }
       await waitChange(conversation, agent, caller, page.open, left, request.signal, questions.length === 0);
     }
@@ -841,15 +854,15 @@ export function createApi(options: ApiOptions): Api {
     if (parts.length === 2) {
       if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "use GET");
       const agent = url.searchParams.get("agent") ?? undefined;
-      const list = store.list(agent).filter((conversation) => canRead(registry, conversation, caller).allow);
-      return json({ conversations: list.map((conversation) => view(registry, conversation)) });
+      const list = (await store.list(agent)).filter((conversation) => canRead(registry, conversation, caller).allow);
+      return json({ conversations: await views(registry, list) });
     }
-    const { conversation, agent } = readable(registry, caller, decodeURIComponent(parts[2]!));
+    const { conversation, agent } = await readable(registry, caller, decodeURIComponent(parts[2]!));
 
     if (parts.length === 3) {
       if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "use GET");
       const [fresh] = await refresh(registry, caller, [conversation]);
-      return json({ conversation: view(registry, fresh!) });
+      return json({ conversation: await view(registry, fresh!) });
     }
     const action = parts[3];
     if (parts.length === 4 && (action === "messages" || action === "inputs")) {
@@ -886,8 +899,8 @@ export function createApi(options: ApiOptions): Api {
     const { store } = conversations();
     if (parts.length === 2) {
       if (request.method === "GET") {
-        const chats = store.chatsOf(caller.principal).filter((conversation) => canRead(registry, conversation, caller).allow);
-        return json({ chats: (await refresh(registry, caller, chats)).map((conversation) => view(registry, conversation)) });
+        const chats = (await store.chatsOf(caller.principal)).filter((conversation) => canRead(registry, conversation, caller).allow);
+        return json({ chats: await views(registry, await refresh(registry, caller, chats)) });
       }
       if (request.method === "POST") {
         const input = await body(request, ChatBody);
@@ -895,7 +908,7 @@ export function createApi(options: ApiOptions): Api {
       }
       throw new HttpError(405, "method_not_allowed", "use GET or POST");
     }
-    const { conversation } = readable(registry, caller, decodeURIComponent(parts[2]!));
+    const { conversation } = await readable(registry, caller, decodeURIComponent(parts[2]!));
     if (conversation.kind !== "chat") throw new HttpError(404, "not_found", "no such chat");
     if (parts[3] !== "members" || parts.length > 5) throw new HttpError(404, "not_found", "no such path");
     if (!conversation.members.includes(caller.principal)) throw new HttpError(403, "not_member", "only a member of the chat can change its members");
@@ -903,8 +916,8 @@ export function createApi(options: ApiOptions): Api {
     if (parts.length === 4) {
       if (request.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
       const input = await body(request, MemberBody);
-      const principal = checkMember(registry, conversation.agentId, input.principal);
-      return json({ conversation: view(registry, store.addMember(conversation.id, principal, caller.principal)) });
+      const principal = await checkMember(registry, conversation.agentId, input.principal);
+      return json({ conversation: await view(registry, await store.addMember(conversation.id, principal, caller.principal)) });
     }
     if (request.method !== "DELETE") throw new HttpError(405, "method_not_allowed", "use DELETE");
     let principal: string;
@@ -916,7 +929,7 @@ export function createApi(options: ApiOptions): Api {
     if (principal !== caller.principal && caller.principal !== conversation.createdBy) {
       throw new HttpError(403, "not_allowed", "a member removes only self; the creator of the chat removes anyone");
     }
-    return json({ conversation: view(registry, store.removeMember(conversation.id, principal)) });
+    return json({ conversation: await view(registry, await store.removeMember(conversation.id, principal)) });
   }
 
   async function roomRoute(request: Request, registry: Registry, caller: Caller, parts: string[]): Promise<Response> {
@@ -934,8 +947,8 @@ export function createApi(options: ApiOptions): Api {
     if (![...registry.agents.values()].some((agent) => agent.team === team)) throw new HttpError(404, "not_found", `there is no room "${team}"`);
     if (parts.length !== 4 || parts[3] !== "threads") throw new HttpError(404, "not_found", "no such path");
     if (request.method === "GET") {
-      const threads = store.threadsOf(team).filter((conversation) => canRead(registry, conversation, caller).allow);
-      return json({ threads: (await refresh(registry, caller, threads)).map((conversation) => view(registry, conversation)) });
+      const threads = (await store.threadsOf(team)).filter((conversation) => canRead(registry, conversation, caller).allow);
+      return json({ threads: await views(registry, await refresh(registry, caller, threads)) });
     }
     if (request.method === "POST") {
       const input = await body(request, ThreadBody);
@@ -963,8 +976,8 @@ export function createApi(options: ApiOptions): Api {
       sandboxCleanup: options.runs.sandboxCleanup,
       log: options.runs.log,
       // A webhook for each change of status.
-      onChange: (run, before) => {
-        if (run.status !== before.status) webhooks?.changed(run);
+      onChange: async (run, before) => {
+        if (run.status !== before.status) await webhooks?.changed(run);
       },
     });
     runsApi = createRunsApi({
@@ -1057,7 +1070,7 @@ export function createApi(options: ApiOptions): Api {
     }
     if (caller.principal.startsWith("user:")) options.onActivity?.(caller);
     // The people list: each person who signs in, with the name, groups and roles of the last sign-in.
-    if (options.conversations && caller.principal.startsWith("user:")) options.conversations.store.touchPerson(caller);
+    if (options.conversations && caller.principal.startsWith("user:")) await options.conversations.store.touchPerson(caller);
     const registry = options.registry();
 
     if (parts.length === 2 && parts[1] === "me" && get) {
@@ -1065,7 +1078,7 @@ export function createApi(options: ApiOptions): Api {
     }
     if (parts.length === 2 && parts[1] === "people" && get) {
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
-      return json({ people: conversations().store.people(q).map(({ principal, name }) => ({ principal, name })) });
+      return json({ people: (await conversations().store.people(q)).map(({ principal, name }) => ({ principal, name })) });
     }
     if (parts.length === 2 && parts[1] === "agents" && get) {
       const agents = [...registry.agents.values()].filter(
@@ -1117,7 +1130,8 @@ export function createApi(options: ApiOptions): Api {
         return json({ agent: id, principal: caller.principal, invoke: decisionView(invoke), maintain: decisionView(maintain) });
       }
       if (parts.length === 3) {
-        const names = (principals: string[]) => options.conversations?.store.names(principals) ?? new Map<string, string | null>();
+        const users = [...agent.sponsors, ...agent.maintainers.users, ...agent.invoke.users].map((id) => `user:${id}`);
+        const names = (await options.conversations?.store.names(users)) ?? new Map<string, string | null>();
         return json(agentDetail(registry, agent, caller, { environment: options.conversations?.environment, gateway: options.conversations?.gateway || "default", names }));
       }
     }

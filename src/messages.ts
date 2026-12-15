@@ -39,9 +39,9 @@ export interface Message {
 export interface MessageContext {
   agent: Pick<AgentDefinition, "id" | "displayName">;
   /** The name of each principal, when known. */
-  names: (principals: string[]) => Map<string, string | null>;
+  names: (principals: string[]) => Map<string, string | null> | Promise<Map<string, string | null>>;
   /** The time of each item (Agent Plane's first sight of it). */
-  times: (itemIds: string[]) => Map<string, string>;
+  times: (itemIds: string[]) => Map<string, string> | Promise<Map<string, string>>;
   /** The time and the sender of each prompt that Agent Plane sent, by Sand prompt ID. */
   receipts: Map<string, { actor: string; createdAt: string }>;
   /** The prompts whose turn a member stopped (Sand prompt IDs). */
@@ -105,7 +105,7 @@ export function promptStatus(transcript: SandTranscript, promptId: string | unde
 }
 
 /** The messages of a transcript page, in seq order. */
-export function toMessages(transcript: SandTranscript, context: MessageContext): Message[] {
+export async function toMessages(transcript: SandTranscript, context: MessageContext): Promise<Message[]> {
   const people = new Set<string>();
   for (const entry of transcript.items) {
     if (entry.item.kind === "user_message") {
@@ -114,13 +114,13 @@ export function toMessages(transcript: SandTranscript, context: MessageContext):
     }
   }
   for (const prompt of transcript.open) people.add(prompt.author);
-  const names = context.names([...people]);
+  const names = await context.names([...people]);
   const hidden = (entry: SandTranscript["items"][number]) => {
     const promptId = (entry.item as { promptId?: string }).promptId ?? entry.promptId;
     return entry.item.kind === "user_message" && !!promptId && !!context.hidePrompts?.has(promptId);
   };
   const kept = transcript.items.filter((entry) => (entry.item.kind === "user_message" || entry.item.kind === "assistant_message") && !hidden(entry));
-  const times = context.times(kept.map((entry) => entry.item.id));
+  const times = await context.times(kept.map((entry) => entry.item.id));
 
   const messages: Message[] = [];
   const seen = new Set<string>();

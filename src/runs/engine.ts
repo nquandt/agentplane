@@ -62,7 +62,7 @@ export interface EngineOptions {
   /** Send `limits` to Sand (S5). Off by default: an older Sand refuses the field. */
   sessionLimits?: boolean;
   /** Called after each change of a run, with the run before the change. */
-  onChange?: (run: RunRecord, before: RunRecord) => void;
+  onChange?: (run: RunRecord, before: RunRecord) => void | Promise<void>;
   /** No Sand activity for this long: stop the turn and resume (default `INACTIVITY_SECONDS`). */
   inactivitySeconds?: number;
   /** At a run's end: delete its sandbox (default `delete`), or keep it. */
@@ -189,9 +189,9 @@ export class RunEngine {
     this.now = options.now ?? (() => new Date());
   }
 
-  private save(run: RunRecord, patch: Partial<RunRecord>): RunRecord {
-    const next = this.options.store.update(run.id, { ...patch, updatedAt: this.now().toISOString() });
-    this.options.onChange?.(next, run);
+  private async save(run: RunRecord, patch: Partial<RunRecord>): Promise<RunRecord> {
+    const next = await this.options.store.update(run.id, { ...patch, updatedAt: this.now().toISOString() });
+    await this.options.onChange?.(next, run);
     return next;
   }
 
@@ -199,10 +199,10 @@ export class RunEngine {
    * The end of the run. The row (with the outputs) is stored first; then, in the background, the session is archived
    * and the sandbox deleted. Only here: a run that resumes never comes this way, so it keeps its sandbox.
    */
-  private finish(run: RunRecord, status: RunRecord["status"], patch: Partial<RunRecord> = {}): RunRecord {
+  private async finish(run: RunRecord, status: RunRecord["status"], patch: Partial<RunRecord> = {}): Promise<RunRecord> {
     const sandboxId = patch.sandboxId === undefined ? run.sandboxId : patch.sandboxId;
     const cleanup: SandboxCleanup | null = sandboxId ? (this.options.sandboxCleanup === "keep" ? "kept" : "pending") : null;
-    const next = this.save(run, { ...patch, status, finishedAt: this.now().toISOString(), sandboxCleanup: cleanup });
+    const next = await this.save(run, { ...patch, status, finishedAt: this.now().toISOString(), sandboxCleanup: cleanup });
     if (next.sessionId || cleanup === "pending") this.track(next.id, this.close(next));
     return next;
   }
@@ -227,7 +227,7 @@ export class RunEngine {
    * the run (`sandboxCleanup: "failed"`); the run's status does not change.
    */
   private async deleteSandbox(run: RunRecord) {
-    const current = this.options.store.get(run.id);
+    const current = await this.options.store.get(run.id);
     if (!current || !isTerminal(current.status) || !current.sandboxId) return;
     const attempts = current.sandboxCleanupAttempts + 1;
     try {
@@ -239,11 +239,11 @@ export class RunEngine {
         (this.options.log ?? console.error)(
           `agentplane: the delete of sandbox ${current.sandboxId} of run ${current.id} failed (try ${attempts} of ${MAX_CLEANUP_ATTEMPTS}${last ? ", the last; Sand's idle stop stops it" : ""}): ${message}`,
         );
-        this.save(current, { sandboxCleanup: "failed", sandboxCleanupAttempts: attempts, sandboxCleanupError: message.slice(0, 500) });
+        await this.save(current, { sandboxCleanup: "failed", sandboxCleanupAttempts: attempts, sandboxCleanupError: message.slice(0, 500) });
         return;
       }
     }
-    this.save(current, { sandboxCleanup: "deleted", sandboxCleanupAttempts: attempts, sandboxCleanupError: null });
+    await this.save(current, { sandboxCleanup: "deleted", sandboxCleanupAttempts: attempts, sandboxCleanupError: null });
   }
 
   /**
@@ -251,7 +251,7 @@ export class RunEngine {
    * `MAX_CLEANUP_ATTEMPTS` tries in all. A delete under way is left alone.
    */
   async retryCleanups(): Promise<void> {
-    for (const run of this.options.store.cleanupDue(MAX_CLEANUP_ATTEMPTS)) {
+    for (const run of await this.options.store.cleanupDue(MAX_CLEANUP_ATTEMPTS)) {
       if (this.cleaning.has(run.id)) continue;
       // A pending row with no try was cut off before its archive too.
       await this.track(run.id, run.sandboxCleanup === "pending" && run.sandboxCleanupAttempts === 0 ? this.close(run) : this.deleteSandbox(run));
@@ -263,7 +263,7 @@ export class RunEngine {
     while (this.cleaning.size > 0) await Promise.all([...this.cleaning.values()]);
   }
 
-  private fail(run: RunRecord, status: "failed" | "timed_out", error: RunError, patch: Partial<RunRecord> = {}): RunRecord {
+  private fail(run: RunRecord, status: "failed" | "timed_out", error: RunError, patch: Partial<RunRecord> = {}): Promise<RunRecord> {
     return this.finish(run, status, { ...patch, error });
   }
 
@@ -313,7 +313,7 @@ export class RunEngine {
           ...(this.options.sessionLimits ? { limits: { timeoutSeconds: run.timeoutSeconds, ...(run.maxTurns ? { maxTurns: run.maxTurns } : {}) } } : {}),
           clientRequestId: await stableId("run-session", run.resumes === 0 ? run.id : `${run.id}/r${run.resumes}`),
         });
-        run = this.save(run, { sessionId: ref.sessionId, sandboxId: ref.sandboxId || null, activitySeq: 0 });
+        run = await this.save(run, { sessionId: ref.sessionId, sandboxId: ref.sandboxId || null, activitySeq: 0 });
       }
       if (!run.promptId) {
         const resume = run.resumes > 0;
@@ -326,7 +326,7 @@ export class RunEngine {
           clientRequestId: await stableId("run-prompt", resume ? `${run.id}/r${run.resumes}` : `${run.id}/0`),
         });
         const now = this.now().toISOString();
-        run = this.save(run, { promptId, status: "running", error: null, startedAt: run.startedAt ?? now, activityAt: now });
+        run = await this.save(run, { promptId, status: "running", error: null, startedAt: run.startedAt ?? now, activityAt: now });
       }
       return run;
     } catch (error) {
@@ -363,7 +363,7 @@ export class RunEngine {
       ({ status } = await sand.waitPrompt({ ...who, promptId: run.promptId!, timeoutSeconds: 0 }));
     } catch (error) {
       if (error instanceof SandError && error.status === 404) return this.resume(run, { code: "internal", message: "the Sand session of the run is gone" }, true);
-      return this.revoked(run, error) ?? run;
+      return (await this.revoked(run, error)) ?? run;
     }
     if (status === "running") return this.heartbeat(run);
     if (status === "failed") {
@@ -391,7 +391,7 @@ export class RunEngine {
       ({ cursor } = await this.options.sand.events({ ...sandOwner(run), sessionId: run.sessionId!, actor: actorOf(run), after: run.activitySeq }));
     } catch (error) {
       if (error instanceof SandError && error.status === 404) return this.resume(run, { code: "internal", message: "the Sand session of the run is gone" }, true);
-      return this.revoked(run, error) ?? run;
+      return (await this.revoked(run, error)) ?? run;
     }
     const now = this.now();
     if (cursor > run.activitySeq) return this.save(run, { activitySeq: cursor, activityAt: now.toISOString() });
@@ -406,7 +406,7 @@ export class RunEngine {
    * The person revoked the grant of the origin during the run (R-7): Sand ends the sessions on that grant and answers
    * each later call with `403 grant_required`. The run fails with that error; any other error leaves it as it is.
    */
-  private revoked(run: RunRecord, error: unknown): RunRecord | null {
+  private async revoked(run: RunRecord, error: unknown): Promise<RunRecord | null> {
     if (!run.owner || !(error instanceof SandError) || error.code !== "grant_required") return null;
     return this.fail(run, "failed", refusal(run, error)!);
   }
@@ -415,7 +415,7 @@ export class RunEngine {
   private async resume(run: RunRecord, error: RunError, newSession: boolean): Promise<RunRecord> {
     if (run.resumes >= MAX_RESUMES) return this.fail(run, "failed", { code: error.code, message: `${error.message} (after ${run.resumes} resumes)` });
     if (newSession && run.sessionId) void this.archive(run);
-    run = this.save(run, {
+    run = await this.save(run, {
       status: "resuming",
       resumes: run.resumes + 1,
       promptId: null,
@@ -443,7 +443,7 @@ export class RunEngine {
       }
       const last = items.filter((entry) => entry.promptId === run.promptId && isAssistant(entry.item)).at(-1);
       const text = last && isAssistant(last.item) ? last.item.text : "";
-      run = this.save(run, { text, ...readMessage(session.output, text, run.outputs, run.invalid) });
+      run = await this.save(run, { text, ...readMessage(session.output, text, run.outputs, run.invalid) });
     }
     const state = outputState(session.output, run.outputs, run.invalid);
     if (state.complete) return this.finish(run, "succeeded", { output: state.outputs, error: null });
@@ -490,7 +490,7 @@ export class RunEngine {
         break;
       }
       const before = run.promptId;
-      run = await this.advance(this.options.store.get(run.id)!, prompt);
+      run = await this.advance((await this.options.store.get(run.id))!, prompt);
       // The prompt ended and the run did not move (Sand did not answer a read): the caller asks again later.
       if (status !== "running" && !isTerminal(run.status) && run.promptId === before) break;
     }
