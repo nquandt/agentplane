@@ -23,6 +23,19 @@ The contract with the server is [docs/api.md](../docs/api.md). The app uses only
 - Copy buttons: each message copies its Markdown as written; each code block copies its code (no language label).
 - Light and dark theme (from the system setting). The layout also works on a phone.
 
+## Data and cache
+
+The app reads the API with TanStack Query, as Footing web does: one QueryClient, a key for each resource
+(`src/lib/query-keys.ts`). An answer stays fresh 30 seconds; after that the page shows it at once and loads it again in
+the background, also when the window gets the focus. The route loaders call `ensureQueryData`, and a link loads its
+page's data when it gets the pointer or the focus, so a page that was open before shows without a load. The long poll of
+a conversation and of a test run writes each page into the cache. The rooms and agents pages are their own chunks; a
+"Loading…" shows only when a page takes longer than 300 ms.
+
+The cache is kept in IndexedDB, for each person: at most 24 hours, thrown away with a new version of Agent Plane or
+another person, and cleared at sign-out. Only successful answers of the API's resources are kept, never a search of
+people, and never an answer with a token or a secret in it (`shouldPersistQuery` in `src/lib/cache.ts`).
+
 ## Run it with the mock server
 
 The mock server is an in-memory copy of the API in `docs/api.md`. It has dev sign-in, the agents of
@@ -72,7 +85,7 @@ On start, the app reads `/config.json`.
 | `bun run dev` | The Vite dev server, with a proxy to the API. |
 | `bun run build` | Type check, then build the app to `web/dist` (base `/`). |
 | `bun run typecheck` | Type check only. |
-| `bun test` | The tests of `src/` (the copy helper, the code blocks of a message, and the run test form: the form of a schema, the JSON fallback, the request body, the output check, the run's state). |
+| `bun test` | The tests of `src/` (the query keys, the cache merge and the persistence filter, the copy helper, the code blocks of a message, and the run test form: the form of a schema, the JSON fallback, the request body, the output check, the run's state). |
 | `bun run mock` | The mock server. `PORT` changes the port (default 8080). `MOCK_REPLY_MS` changes the answer time (also of a run). `MOCK_SAND_WEB_URL` gives runs a Sand link. A run input with the word "fail" fails. |
 | `bun run e2e` | A Playwright test of the run test form against a running server (mock or real, with a build). `BASE_URL` changes the address. CI runs it against the mock server in Chromium. |
 | `bun run shots` | Screenshots with Playwright into `web/shots`. Start the mock server with a build first. `BASE_URL` changes the address. |
@@ -83,6 +96,10 @@ On start, the app reads `/config.json`.
 | --- | --- |
 | `src/lib/types.ts` | The records of `docs/api.md`. |
 | `src/lib/api.ts` | The API client. |
+| `src/lib/query-keys.ts` | The query keys of the TanStack Query cache, one builder for each resource; the IndexedDB key and buster. |
+| `src/lib/queries.ts` | Each fetch as a query (`queryOptions`) and each change as a mutation, with its cache updates and invalidations. |
+| `src/lib/cache.ts` | The pure cache logic: the long poll's page into a timeline, a conversation into a list, and the persistence filter. |
+| `src/lib/query-client.ts` | The one QueryClient (fresh 30 s, again on focus) and its IndexedDB persistence. |
 | `src/lib/auth.ts` | `/config.json`, the dev person and the Entra sign-in. |
 | `src/components/conversation.tsx` | A chat or a thread: the messages, the long poll and the compose box; the turn's status ("Starting the sandbox…", working, failed with Sand's error, stopped) and the Stop button. |
 | `src/components/run-form.tsx` | The run test form of an agent's page: the persona tabs, the fields or the JSON editor, the refusal, and the run's state with polling and Cancel. |

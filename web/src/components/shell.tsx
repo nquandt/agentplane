@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Bot, Check, ChevronDown, LogOut, MessageSquare, UsersRound } from "lucide-react";
-import { api } from "@/lib/api.ts";
 import { authConfig, currentDevPerson, signOut, switchDevPerson } from "@/lib/auth.ts";
-import { rememberPeople, setMePrincipal, useIdentity, useLoad } from "@/lib/hooks.ts";
+import { rememberPeople, setMePrincipal, useIdentity } from "@/lib/hooks.ts";
+import { agentsQuery, directoryQuery, meQuery, peopleQuery } from "@/lib/queries.ts";
+import { clearPersistedCache } from "@/lib/query-client.ts";
 import { AppContext } from "./app-context.tsx";
 import { NewChatDialog } from "./new-chat-dialog.tsx";
 import { PersonAvatar, cx } from "./ui.tsx";
@@ -17,26 +19,27 @@ const NAV = [
 export function Shell() {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
-  const agents = useLoad(() => api.agents(), [], 60_000);
-  const directory = useLoad(() => api.directory(), [], 60_000);
+  const agents = useQuery(agentsQuery());
+  const directory = useQuery(directoryQuery());
+  const me = useQuery(meQuery());
+  // The names of the people (the query cache gives them to personName); the list itself is not shown here.
+  useQuery(peopleQuery());
   const [newChat, setNewChat] = useState<{ agentId?: string; persona?: string } | null>(null);
 
   useEffect(() => {
     const devPeople = authConfig().devPeople;
     if (devPeople) rememberPeople(devPeople);
-    api.me().then((me) => {
-      setMePrincipal(me.principal);
-      rememberPeople([me]);
-    }, () => {});
-    api.people().then(rememberPeople, () => {});
   }, []);
+  useEffect(() => {
+    if (me.data) setMePrincipal(me.data.principal);
+  }, [me.data]);
 
   const agentName = useCallback(
     (id: string) => agents.data?.find((a) => a.id === id)?.displayName ?? directory.data?.find((a) => a.id === id)?.displayName ?? id,
     [agents.data, directory.data],
   );
   const value = useMemo(
-    () => ({ agents: agents.data, agentName, openNewChat: (agentId?: string, persona?: string) => setNewChat({ agentId, persona }) }),
+    () => ({ agents: agents.data ?? null, agentName, openNewChat: (agentId?: string, persona?: string) => setNewChat({ agentId, persona }) }),
     [agents.data, agentName],
   );
 
@@ -84,6 +87,17 @@ export function Shell() {
   );
 }
 
+/** The page of a route that takes longer than 300 ms (router.tsx, `defaultPendingMs`). */
+export function PendingPage() {
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center bg-app" role="status" aria-live="polite" data-testid="route-pending">
+      <span className="flex items-center gap-2 text-[13px] text-fg-3">
+        <span className="dots text-accent"><i /><i /><i /></span> Loading…
+      </span>
+    </div>
+  );
+}
+
 function TopBar() {
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 bg-rail px-3 md:px-4">
@@ -102,6 +116,7 @@ function TopBar() {
 
 function WhoAmI() {
   const me = useIdentity();
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -163,7 +178,7 @@ function WhoAmI() {
               ))}
             </>
           ) : (
-            <button className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] hover:bg-hover" onClick={signOut}>
+            <button className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] hover:bg-hover" onClick={() => void signOut(() => clearPersistedCache(queryClient))}>
               <LogOut className="size-4" /> Sign out
             </button>
           )}

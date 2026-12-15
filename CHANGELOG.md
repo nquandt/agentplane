@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Web: the app reads the API through TanStack Query (5.108.7), as Footing web does. A page that was open before shows
+  at once when you come back to it, and loads again in the background (fresh 30 s, again on focus); a link loads its
+  page's data on hover or focus. The long polls of a conversation and of a test run write into the cache; a new chat, a
+  new thread, a message, an answer and a member change update the lists at once (a member change goes back when the
+  server refuses it). The cache is kept in IndexedDB per person for 24 hours (cleared at sign-out, never with tokens or
+  secrets). The rooms and agents pages load as their own chunks, with a "Loading…" only after 300 ms. No change to the API.
+
 ## 0.13.3
 
 - The image uses Bun 1.4.5, and CI and the release workflow test with the same Bun. TypeScript 7 checks the code.

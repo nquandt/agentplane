@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, ArrowLeft, AtSign, CircleStop, Hash, RotateCw, SearchX, UsersRound } from "lucide-react";
 import { ApiError, api, newRequestId } from "@/lib/api.ts";
+import { mergePage, type Timeline } from "@/lib/cache.ts";
 import { dayLabel, messageTime, teamLabel } from "@/lib/format.ts";
-import { personName, refreshLists, rememberPeople, useIdentity, whenVisible } from "@/lib/hooks.ts";
+import { personName, useIdentity, whenVisible } from "@/lib/hooks.ts";
+import { invalidateLists, putConversation, timelineQuery, useInterrupt, useSendMessage } from "@/lib/queries.ts";
+import { keys } from "@/lib/query-keys.ts";
 import { Markdown } from "@/lib/markdown.tsx";
-import type { Activity, Conversation, Message, Question, Turn } from "@/lib/types.ts";
+import type { Activity, Conversation, Message, Question } from "@/lib/types.ts";
 import { ActivityRow } from "./activity.tsx";
 import { CopyButton } from "./copy-button.tsx";
 import { useApp } from "./app-context.tsx";
@@ -24,53 +28,29 @@ interface Pending {
 }
 
 const LONG_POLL_SECONDS = 20;
+const NO_MESSAGES: Message[] = [];
+const NO_ACTIVITY: Activity[] = [];
+const NO_QUESTIONS: Question[] = [];
 
-/** The messages of one conversation, with a long poll while it is open. */
+/**
+ * The timeline of one conversation, from the query cache: a conversation that was open before shows at once. While it
+ * is open, a long poll from the cached cursor writes each page into the cache (`mergePage`).
+ */
 function useConversation(id: string) {
-  const [conversation, setConversation] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [activity, setActivity] = useState<Activity[]>([]);
-  const [turn, setTurn] = useState<Turn | null>(null);
-  // The agent's open questions: each page has all of them.
-  const [questions, setQuestions] = useState<Question[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [missing, setMissing] = useState(false);
+  const queryClient = useQueryClient();
+  const timeline = useQuery(timelineQuery(id));
   const [offline, setOffline] = useState(false);
-  const cursorRef = useRef(0);
-
-  const merge = useCallback((incoming: Message[]) => {
-    if (incoming.length === 0) return;
-    setMessages((current) => {
-      const byId = new Map(current.map((m) => [m.id, m]));
-      for (const m of incoming) byId.set(m.id, m);
-      return [...byId.values()].sort((a, b) => a.seq - b.seq);
-    });
-    for (const m of incoming) if (m.author.kind === "person") rememberPeople([m.author]);
-  }, []);
-
-  /** The agent's work: an entry that comes again (same ID) replaces the one before. */
-  const mergeActivity = useCallback((incoming: Activity[] | undefined) => {
-    if (!incoming || incoming.length === 0) return;
-    setActivity((current) => {
-      const byId = new Map(current.map((a) => [a.id, a]));
-      for (const a of incoming) if ((byId.get(a.id)?.seq ?? -1) <= a.seq) byId.set(a.id, a);
-      return [...byId.values()].sort((a, b) => a.seq - b.seq);
-    });
-  }, []);
+  const missing = timeline.error instanceof ApiError && timeline.error.status === 404;
+  const ready = timeline.data !== undefined;
 
   useEffect(() => {
+    if (!ready) return;
     const abort = new AbortController();
-    setConversation(null);
-    setMessages([]);
-    setActivity([]);
-    setTurn(null);
-    setQuestions([]);
-    setLoaded(false);
-    setMissing(false);
-    cursorRef.current = 0;
+    setOffline(false);
     (async () => {
+      // The first poll answers at once: it brings what happened since the cached cursor.
       let wait = 0;
-      let lastStatus: string | null = null;
+      let lastStatus = queryClient.getQueryData<Timeline>(keys.timeline(id))?.conversation.status ?? null;
       while (!abort.signal.aborted) {
         // A hidden tab waits: no long poll keeps Agent Plane up. When it is shown, the next poll answers at once.
         if (document.hidden) {
@@ -79,26 +59,23 @@ function useConversation(id: string) {
           if (abort.signal.aborted) return;
         }
         try {
-          const page = await api.messages(id, cursorRef.current, wait, abort.signal);
+          const cursor = queryClient.getQueryData<Timeline>(keys.timeline(id))?.cursor ?? 0;
+          const page = await api.messages(id, cursor, wait, abort.signal);
           if (abort.signal.aborted) return;
-          merge(page.messages);
-          mergeActivity(page.activity);
-          if (page.turn) setTurn(page.turn);
-          setQuestions(page.questions ?? []);
+          queryClient.setQueryData<Timeline>(keys.timeline(id), (current) => mergePage(current, page));
           // New messages or a new turn state: the list panes show the activity and the status too.
-          if (wait > 0 && (page.messages.length > 0 || page.conversation.status !== lastStatus)) refreshLists();
+          if (page.messages.length > 0 || page.conversation.status !== lastStatus) {
+            putConversation(queryClient, page.conversation);
+            void invalidateLists(queryClient, page.conversation);
+          }
           lastStatus = page.conversation.status;
-          const last = page.messages.at(-1)?.seq ?? 0;
-          cursorRef.current = Math.max(cursorRef.current, Number(page.cursor ?? 0) || 0, last);
-          setConversation(page.conversation);
-          rememberPeople([...page.conversation.members, ...page.conversation.actors, page.conversation.createdBy]);
-          setLoaded(true);
           setOffline(false);
           wait = LONG_POLL_SECONDS;
         } catch (err) {
           if (abort.signal.aborted) return;
           if (err instanceof ApiError && err.status === 404) {
-            setMissing(true);
+            // Gone, or no longer readable (I left the chat): the query shows "not available".
+            void queryClient.invalidateQueries({ queryKey: keys.timeline(id) });
             return;
           }
           setOffline(true);
@@ -107,55 +84,68 @@ function useConversation(id: string) {
       }
     })();
     return () => abort.abort();
-  }, [id, merge, mergeActivity]);
+  }, [id, ready, queryClient]);
 
-  return { conversation, setConversation, messages, activity, turn, questions, setQuestions, merge, loaded, missing, offline, cursorRef };
+  const data = timeline.data;
+  return {
+    conversation: data?.conversation ?? null,
+    messages: data?.messages ?? NO_MESSAGES,
+    activity: data?.activity ?? NO_ACTIVITY,
+    turn: data?.turn ?? null,
+    questions: data?.questions ?? NO_QUESTIONS,
+    cursor: data?.cursor ?? 0,
+    loaded: ready,
+    missing,
+    // A first load that failed (not a 404): the same note as a lost connection, and the query tries again.
+    offline: offline || (!ready && timeline.isError && !missing),
+  };
 }
 
 export function ConversationView({ id, back }: { id: string; back?: { to: string; params?: Record<string, string>; label: string } }) {
   const me = useIdentity();
   const { agentName } = useApp();
-  const { conversation, setConversation, messages, activity, turn, questions, setQuestions, merge, loaded, missing, offline, cursorRef } = useConversation(id);
-  const [stopping, setStopping] = useState(false);
+  const { conversation, messages, activity, turn, questions, cursor, loaded, missing, offline } = useConversation(id);
+  const interrupt = useInterrupt(id);
+  const sendMessage = useSendMessage(id);
   const [stopError, setStopError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
   const [showMembers, setShowMembers] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
   useEffect(() => setPending([]), [id]);
 
+  const { mutateAsync: interruptTurn } = interrupt;
   const stop = useCallback(async () => {
-    setStopping(true);
     setStopError(null);
     try {
-      await api.interrupt(id, newRequestId());
+      await interruptTurn();
     } catch (err) {
       setStopError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setStopping(false);
     }
-  }, [id]);
+  }, [interruptTurn]);
+  const stopping = interrupt.isPending;
 
+  const { mutateAsync: sendAsync } = sendMessage;
   const send = useCallback(
     async (text: string, retry?: Pending) => {
       const item: Pending = retry ? { ...retry, failed: undefined } : { clientRequestId: newRequestId(), text, at: new Date().toISOString(), after: cursorRef.current };
       setPending((list) => (retry ? list.map((p) => (p.clientRequestId === item.clientRequestId ? item : p)) : [...list, item]));
       stick.current = true;
       try {
-        const { message } = await api.send(id, item.text, item.clientRequestId);
-        merge([message]);
+        // The answer goes into the timeline and the lists (queries.ts, useSendMessage).
+        await sendAsync({ text: item.text, clientRequestId: item.clientRequestId });
         setPending((list) => list.filter((p) => p.clientRequestId !== item.clientRequestId));
-        // A thread's message that does not mention the agent starts no turn (no status).
-        setConversation((c) => (c ? { ...c, status: message.status === "working" ? "working" : c.status, lastActivityAt: message.at } : c));
         setStopError(null);
-        refreshLists();
       } catch (err) {
+        // The rollback: the message shows as not sent, with Retry.
         const reason = err instanceof Error ? err.message : String(err);
         setPending((list) => list.map((p) => (p.clientRequestId === item.clientRequestId ? { ...p, failed: reason } : p)));
       }
     },
-    [id, merge, setConversation, cursorRef],
+    [sendAsync],
   );
 
   // A pending message that the long poll already brought back is not shown twice.
@@ -286,8 +276,6 @@ export function ConversationView({ id, back }: { id: string; back?: { to: string
                 agentDisplay={agentDisplay}
                 canAnswer={canStop}
                 parked={turn?.parked === true}
-                // The poll brings the next state; until then the card is gone.
-                onAnswered={(questionId) => setQuestions((list) => list.filter((entry) => entry.id !== questionId))}
               />
             ))}
           {conversation && working && (
@@ -319,7 +307,7 @@ export function ConversationView({ id, back }: { id: string; back?: { to: string
       )}
 
       {showMembers && conversation && (
-        <MembersDialog conversation={conversation} canManage={canManage} onClose={() => setShowMembers(false)} onChange={setConversation} />
+        <MembersDialog conversation={conversation} canManage={canManage} onClose={() => setShowMembers(false)} />
       )}
     </div>
   );

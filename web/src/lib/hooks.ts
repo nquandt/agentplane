@@ -1,12 +1,6 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { authConfig, currentDevPerson, entraAccountName, onIdentityChange } from "./auth.ts";
 import type { Person, Principal } from "./types.ts";
-
-// A small bus: an action (a new chat, a new member) asks the list panes to load again now.
-const refreshers = new Set<() => void>();
-export function refreshLists(): void {
-  for (const refresh of refreshers) refresh();
-}
 
 /**
  * Resolves when the tab is visible (at once if it is). A hidden tab sends no polls, so that Agent Plane, Sand and
@@ -24,35 +18,6 @@ export function whenVisible(signal?: AbortSignal): Promise<void> {
     document.addEventListener("visibilitychange", done);
     signal?.addEventListener("abort", done, { once: true });
   });
-}
-
-/** Loads `load()` now, again every `intervalMs` while the tab is visible, when it is shown again, and when `refreshLists()` is called. */
-export function useLoad<T>(load: () => Promise<T>, deps: unknown[], intervalMs = 10_000) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<Error | null>(null);
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  const run = useCallback(() => {
-    loadRef.current().then(
-      (value) => { setData(value); setError(null); },
-      (err: unknown) => setError(err instanceof Error ? err : new Error(String(err))),
-    );
-  }, []);
-  useEffect(() => {
-    setData(null);
-    run();
-    const timer = intervalMs > 0 ? setInterval(() => !document.hidden && run(), intervalMs) : null;
-    const shown = () => !document.hidden && run();
-    if (intervalMs > 0) document.addEventListener("visibilitychange", shown);
-    refreshers.add(run);
-    return () => {
-      if (timer) clearInterval(timer);
-      document.removeEventListener("visibilitychange", shown);
-      refreshers.delete(run);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return { data, error, reload: run };
 }
 
 /** The person who uses this tab. */

@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate, useParams } from "@tanstack/react-router";
 import { AtSign, ChevronDown, ChevronRight, Hash, MessageCircleReply, SearchX, UsersRound, X } from "lucide-react";
 import { useApp } from "@/components/app-context.tsx";
 import { Composer } from "@/components/composer.tsx";
 import { ConversationView } from "@/components/conversation.tsx";
 import { AgentAvatar, Empty, ErrorNote, PersonAvatar, cx } from "@/components/ui.tsx";
-import { ApiError, api, newRequestId } from "@/lib/api.ts";
+import { ApiError, newRequestId } from "@/lib/api.ts";
 import { colorFor, initials, messageTime, shortTime, teamLabel } from "@/lib/format.ts";
-import { personName, refreshLists, rememberPeople, useLoad } from "@/lib/hooks.ts";
+import { personName } from "@/lib/hooks.ts";
+import { previewQuery, roomsQuery, threadsQuery, useCreateThread } from "@/lib/queries.ts";
 import type { AgentSummary, Conversation, Room } from "@/lib/types.ts";
 
 export function RoomsLayout() {
@@ -40,7 +42,7 @@ function TeamAvatar({ team, size = "md" }: { team: string; size?: "sm" | "md" | 
 }
 
 function RoomList({ team, thread }: { team?: string; thread?: string }) {
-  const rooms = useLoad(() => api.rooms(), [], 30_000);
+  const rooms = useQuery(roomsQuery());
   return (
     <div className="flex min-h-0 w-full flex-col">
       <div className="flex h-14 shrink-0 items-center px-4">
@@ -49,7 +51,7 @@ function RoomList({ team, thread }: { team?: string; thread?: string }) {
       <div className="px-4 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fg-3">Your teams</div>
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2" data-testid="room-list">
         <div className="px-2"><ErrorNote error={rooms.error} /></div>
-        {rooms.data === null && !rooms.error && [0, 1].map((i) => <div key={i} className="m-2 h-10 animate-pulse rounded-md bg-hover" />)}
+        {rooms.data === undefined && !rooms.error && [0, 1].map((i) => <div key={i} className="m-2 h-10 animate-pulse rounded-md bg-hover" />)}
         {rooms.data?.length === 0 && <div className="px-4 py-8 text-center text-[13px] text-fg-2">No rooms: you cannot invoke an agent of a team yet.</div>}
         {rooms.data?.map((room) => <RoomItem key={room.team} room={room} selectedTeam={team} selectedThread={thread} />)}
       </div>
@@ -59,7 +61,7 @@ function RoomList({ team, thread }: { team?: string; thread?: string }) {
 
 function RoomItem({ room, selectedTeam, selectedThread }: { room: Room; selectedTeam?: string; selectedThread?: string }) {
   const [open, setOpen] = useState(true);
-  const threads = useLoad(() => api.threads(room.team), [room.team], 10_000);
+  const threads = useQuery(threadsQuery(room.team));
   const channelActive = selectedTeam === room.team && !selectedThread;
   return (
     <div className="mb-1">
@@ -118,13 +120,9 @@ export function RoomsIndex() {
 export function ChannelPage() {
   const { team } = useParams({ from: "/rooms/$team/" });
   const navigate = useNavigate();
-  const rooms = useLoad(() => api.rooms(), [], 60_000);
+  const rooms = useQuery(roomsQuery());
   const room = rooms.data?.find((r) => r.team === team);
-  const threads = useLoad(async () => {
-    const list = await api.threads(team);
-    for (const t of list) rememberPeople([t.createdBy, ...t.actors]);
-    return list;
-  }, [team], 5000);
+  const threads = useQuery({ ...threadsQuery(team), refetchInterval: 5000 });
   const posts = useMemo(() => [...(threads.data ?? [])].reverse(), [threads.data]);
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -172,7 +170,6 @@ export function ChannelPage() {
       <NewThread
         agents={room?.agents ?? []}
         onCreated={(id) => {
-          refreshLists();
           void navigate({ to: "/rooms/$team/$id", params: { team, id } });
         }}
         team={team}
@@ -185,9 +182,10 @@ function ThreadCard({ thread }: { thread: Conversation }) {
   const { agentName } = useApp();
   const starter = thread.createdBy;
   // The first message and the number of replies, as a channel post shows them. Loaded again on new activity.
-  const page = useLoad(() => api.messages(thread.id, 0, 0), [thread.id, thread.lastActivityAt], 0);
-  const first = page.data?.messages[0];
-  const replies = Math.max(0, (page.data?.messages.length ?? 1) - 1);
+  // The key has the time of the last activity: a new message loads it again; until then the card shows the one before.
+  const page = useQuery({ ...previewQuery(thread), placeholderData: keepPreviousData });
+  const first = page.data?.first;
+  const replies = page.data?.replies ?? 0;
   return (
     <Link
       to="/rooms/$team/$id"
@@ -237,7 +235,8 @@ function NewThread({ team, agents, onCreated }: { team: string; agents: AgentSum
   const [subject, setSubject] = useState("");
   const [picker, setPicker] = useState<{ query: string; start: number } | null>(null);
   const [index, setIndex] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const createThread = useCreateThread(team);
+  const busy = createThread.isPending;
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [requestId, setRequestId] = useState(newRequestId);
@@ -275,10 +274,10 @@ function NewThread({ team, agents, onCreated }: { team: string; agents: AgentSum
       setError("@mention an agent of the room first.");
       return;
     }
-    setBusy(true);
     setError(null);
     try {
-      const { conversation } = await api.createThread(team, {
+      // The new thread goes into the room's thread list of the cache (queries.ts, useCreateThread).
+      const { conversation } = await createThread.mutateAsync({
         agentId: agent.id,
         content,
         clientRequestId: requestId,
@@ -290,8 +289,6 @@ function NewThread({ team, agents, onCreated }: { team: string; agents: AgentSum
     } catch (err) {
       setText(content);
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
     }
   };
 

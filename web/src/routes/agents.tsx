@@ -1,33 +1,32 @@
-import { useEffect, useState } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Bot, ChevronRight, CircleCheck, CircleSlash, MessageSquarePlus } from "lucide-react";
 import { useApp } from "@/components/app-context.tsx";
 import { AgentAvatar, Button, ErrorNote, VisibilityBadge } from "@/components/ui.tsx";
-import { api } from "@/lib/api.ts";
 import { teamLabel } from "@/lib/format.ts";
-import { useLoad } from "@/lib/hooks.ts";
+import { accessQuery, directoryQuery } from "@/lib/queries.ts";
 import type { AgentSummary, DirectoryEntry } from "@/lib/types.ts";
 
 /** Every agent, with "can invoke" or "no access" and the reason (`GET /v1/agents/{id}/access`). */
 export function DirectoryPage() {
-  const directory = useLoad(() => api.directory(), [], 60_000);
+  const directory = useQuery(directoryQuery());
   const { agents } = useApp();
-  const [reasons, setReasons] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    for (const entry of directory.data ?? []) {
-      if (entry.canInvoke || reasons[entry.id]) continue;
-      api.access(entry.id).then(
-        (access) => {
-          const message = access.invoke.allow ? "" : access.invoke.message;
-          setReasons((r) => ({ ...r, [entry.id]: message }));
-        },
-        () => setReasons((r) => ({ ...r, [entry.id]: "You are not in the invoke list of this agent." })),
-      );
-    }
-  }, [directory.data, reasons]);
-
   const list = directory.data ?? [];
+  // The reason of each "No access": one access query for each agent that this person cannot invoke.
+  const denied = list.filter((entry) => !entry.canInvoke);
+  const reasons = useQueries({
+    queries: denied.map((entry) => accessQuery(entry.id)),
+    combine: (results) => {
+      const out: Record<string, string> = {};
+      results.forEach((result, i) => {
+        const id = denied[i]!.id;
+        if (result.data) out[id] = result.data.invoke.allow ? "" : result.data.invoke.message;
+        else if (result.isError) out[id] = "You are not in the invoke list of this agent.";
+      });
+      return out;
+    },
+  });
+
   const yes = list.filter((a) => a.canInvoke).length;
 
   return (

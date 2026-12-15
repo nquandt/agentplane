@@ -85,6 +85,12 @@ export function currentDevPerson(): DevPerson | null {
   return devPerson;
 }
 
+/** Whose cache this is (query-client.ts): the dev person, or the Entra account's object ID. */
+export function cacheUser(): string | null {
+  if (config.auth === "dev") return devPerson?.principal ?? null;
+  return account?.localAccountId ? `user:${account.localAccountId}` : null;
+}
+
 export function entraAccountName(): string | null {
   return account?.name ?? account?.username ?? null;
 }
@@ -102,6 +108,9 @@ export function onIdentityChange(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function signOut(): void {
-  if (msal && account) void msal.logoutRedirect({ account });
+/** Signs out of Entra. `before` runs first: the app clears its cache there (memory and IndexedDB). */
+export async function signOut(before?: () => Promise<void>): Promise<void> {
+  if (!msal || !account) return;
+  await before?.().catch(() => {});
+  await msal.logoutRedirect({ account });
 }

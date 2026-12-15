@@ -1,11 +1,14 @@
 // The test form of a run persona on an agent's page (docs/runs.md, "The test form"): a form from the input schema (or
 // a JSON editor), a run through `POST /v1/runs` as the signed-in person, and the run's state, output, error and Sand session.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Braces, CircleCheck, CircleX, ExternalLink, ListChecks, LoaderCircle, Play } from "lucide-react";
 import { Button, ErrorNote, cx, inputClass } from "@/components/ui.tsx";
 import { RunProblem, api, newRequestId } from "@/lib/api.ts";
 import { duration } from "@/lib/format.ts";
-import { useIdentity, useLoad, whenVisible } from "@/lib/hooks.ts";
+import { useIdentity, whenVisible } from "@/lib/hooks.ts";
+import { runPersonaQuery, runQuery, useCancelRun, useStartRun } from "@/lib/queries.ts";
+import { keys } from "@/lib/query-keys.ts";
 import {
   formInput,
   formPlan,
@@ -26,7 +29,7 @@ import type { RunPersonaDetail, RunProblemBody, RunView } from "@/lib/types.ts";
 /** The run personas of an agent, each with its test form. */
 export function RunBench({ agentId, personas }: { agentId: string; personas: { id: string; description: string; default: boolean }[] }) {
   const [selected, setSelected] = useState(personas[0]?.id ?? "");
-  const detail = useLoad(() => api.runPersona(agentId, selected), [agentId, selected], 0);
+  const detail = useQuery({ ...runPersonaQuery(agentId, selected), enabled: selected !== "" });
   return (
     <div className="space-y-3" data-testid="run-bench">
       <p className="text-[13px] text-fg-2">
@@ -63,8 +66,11 @@ function RunForm({ detail }: { detail: RunPersonaDetail }) {
   const [forMe, setForMe] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [refusal, setRefusal] = useState<RunProblemBody | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [run, setRun] = useState<RunView | null>(null);
+  const startRun = useStartRun();
+  const starting = startRun.isPending;
+  // The run of this form: its states are in the query cache (`keys.run`), where the live view writes them.
+  const [runId, setRunId] = useState<string | null>(null);
+  const run = useQuery({ ...runQuery(runId ?? ""), enabled: runId !== null }).data ?? null;
   const me = useIdentity().principal;
 
   const toJson = () => {
@@ -78,14 +84,12 @@ function RunForm({ detail }: { detail: RunPersonaDetail }) {
     const found = made.problems.length ? made.problems : inputProblems(detail.inputSchema, made.input);
     setProblems(found);
     if (found.length) return;
-    setStarting(true);
     try {
       const subject = forMe && me?.startsWith("user:") ? me.slice(5) : null;
-      setRun(await api.startRun(runRequest(detail.agent, detail.id, made.input, subject), newRequestId()));
+      const started = await startRun.mutateAsync({ body: runRequest(detail.agent, detail.id, made.input, subject), key: newRequestId() });
+      setRunId(started.id);
     } catch (cause) {
       setRefusal(cause instanceof RunProblem ? cause.problem : { status: 0, code: "network", detail: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      setStarting(false);
     }
   };
 
@@ -133,7 +137,7 @@ function RunForm({ detail }: { detail: RunPersonaDetail }) {
         </Button>
         {run && !isTerminal(run.status) && <span className="text-[12px] text-fg-3">One run at a time from this form.</span>}
       </div>
-      {run && <LiveRun key={run.id} run={run} onChange={setRun} outputSchema={detail.outputSchema} />}
+      {run && <LiveRun key={run.id} run={run} outputSchema={detail.outputSchema} />}
     </div>
   );
 }
@@ -184,16 +188,19 @@ function Refusal({ problem }: { problem: RunProblemBody }) {
   );
 }
 
-/** A run that the form started: polls it until it ends, and gives each new state to `onChange`. */
-function LiveRun({ run, onChange: setRun, outputSchema }: { run: RunView; onChange: (run: RunView) => void; outputSchema: Record<string, unknown> | null }) {
-  const first = useRef(run).current;
+/** A run that the form started: polls it until it ends, and writes each new state into the query cache. */
+function LiveRun({ run, outputSchema }: { run: RunView; outputSchema: Record<string, unknown> | null }) {
+  const queryClient = useQueryClient();
+  const cancelRun = useCancelRun();
   const [error, setError] = useState<Error | null>(null);
-  const [cancelling, setCancelling] = useState(false);
+  const cancelling = cancelRun.isPending;
+  const runId = run.id;
   useEffect(() => {
     const stop = new AbortController();
+    const setRun = (next: RunView) => queryClient.setQueryData<RunView>(keys.run(next.id), next);
     void (async () => {
-      let current = first;
-      while (!isTerminal(current.status) && !stop.signal.aborted) {
+      let current = queryClient.getQueryData<RunView>(keys.run(runId));
+      while (current && !isTerminal(current.status) && !stop.signal.aborted) {
         await whenVisible(stop.signal);
         const began = Date.now();
         try {
@@ -209,16 +216,14 @@ function LiveRun({ run, onChange: setRun, outputSchema }: { run: RunView; onChan
       }
     })();
     return () => stop.abort();
-  }, [first, setRun]);
+  }, [runId, queryClient]);
 
   const cancel = async () => {
-    setCancelling(true);
     try {
-      setRun(await api.cancelRun(run.id));
+      // The answer is the run's new state: it goes into the cache (queries.ts, useCancelRun).
+      await cancelRun.mutateAsync(run.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)));
-    } finally {
-      setCancelling(false);
     }
   };
 
