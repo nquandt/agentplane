@@ -187,7 +187,7 @@ and Docker with `buildx`.
 | `runToolsGateway`, `runToolsCaller` | no, both or neither | `AGENTPLANE_RUN_TOOLS_GATEWAY` (`agentplane`), `AGENTPLANE_RUN_TOOLS_CALLER` (`service:<app ID of Sand's managed identity>`). |
 | `sandSessionLimits` | no | `"1"`: `AGENTPLANE_SAND_SESSION_LIMITS=1` (Sand 0.23.0 and later). |
 | `runSandboxCleanup` | no | `AGENTPLANE_RUN_SANDBOX_CLEANUP`: `delete` (the default) or `keep`. |
-| `store` | no | `{ "url": "https://<host>/<db>/" }`: the sqliteless store (`AGENTPLANE_DB_URL`). The token comes from the deploy's environment variable `AGENTPLANE_DB_TOKEN`, never from the profile. Not set: the file store. See "The two stores". |
+| `store` | no | `{ "url": "https://<host>/<db>/" }`: the sqliteless store (`AGENTPLANE_DB_URL`). The token comes from the deploy's environment variable `AGENTPLANE_DB_TOKEN`, never from the profile. Not set: the URL from `AGENTPLANE_STORE_URL`, if set; otherwise the file store. See "The two stores". |
 | `webhooks` | no | `AGENTPLANE_WEBHOOKS`: the list `[{ caller, hosts, audience, secretEnv? }]` (or its JSON text), checked as the app checks it. No secret: a field other than these four is refused. |
 
 A webhook caller's `secretEnv` names an environment variable. The deploy reads it from its own environment (set it in
@@ -220,6 +220,10 @@ Do not roll back to an image that uses the share database after the new version 
   `AGENTPLANE_DB_URL` and `AGENTPLANE_DB_TOKEN` and none of the file store's settings. The share stays mounted (the
   registry), and the storage account and its replica container stay for a rollback. To move a deployment, see
   CHANGELOG.md (the upgrade note of the sqliteless store).
+- The URL can also come from the deploy's environment variable `AGENTPLANE_STORE_URL` when the profile has no `store`
+  (the profile field wins; the same checks apply, and the token is required as above). The release workflow passes the
+  environment secret `AGENTPLANE_STORE_URL` to the Deploy step only, so that the profile and the log do not name the
+  host of the database; the deploy does not print a URL that came from it.
 
 Both stores give the same `Db` (`src/db.ts`): the writes of the process run one at a time, and a change with more than
 one write is one transaction or one batch. This is of one process, as are the sweeps and the webhook pass: keep

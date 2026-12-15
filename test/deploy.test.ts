@@ -212,6 +212,18 @@ describe("the sqliteless store", () => {
     expect(bad({ url: "https://sqliteless.example.test/agentplane" })).toThrow('a path that ends with "/"');
   });
 
+  test("store.url from AGENTPLANE_STORE_URL when the profile has no store; the profile field wins", () => {
+    expect(readProfile(PROFILE, { AGENTPLANE_STORE_URL: ` ${DB_URL} ` }).store).toEqual({ url: DB_URL });
+    expect(readProfile(PROFILE, { AGENTPLANE_STORE_URL: "" }).store).toBeUndefined();
+    expect(readProfile(PROFILE, { AGENTPLANE_STORE_URL: "  " }).store).toBeUndefined();
+    const other = "https://other.example.test/agentplane/";
+    expect(readProfile({ ...PROFILE, store: { url: other } }, { AGENTPLANE_STORE_URL: DB_URL }).store).toEqual({ url: other });
+    expect(() => readProfile(PROFILE, { AGENTPLANE_STORE_URL: "http://sqliteless.example.test/agentplane/" })).toThrow("AGENTPLANE_STORE_URL: ");
+    expect(() => readProfile(PROFILE, { AGENTPLANE_STORE_URL: "http://sqliteless.example.test/agentplane/" })).toThrow("HTTPS URL");
+    // With the env URL the token is required as with the profile field (exit 2).
+    expect(() => storeSettings(readProfile(PROFILE, { AGENTPLANE_STORE_URL: DB_URL }), {}, false)).toThrow(StoreTokenError);
+  });
+
   test("the token only from AGENTPLANE_DB_TOKEN; missing: StoreTokenError (exit 2); --base-only does not read it", () => {
     const profile = readProfile({ ...PROFILE, store: { url: DB_URL } });
     expect(storeSettings(profile, { AGENTPLANE_DB_TOKEN: " tok " }, false)).toEqual({ url: DB_URL, token: "tok" });
