@@ -95,6 +95,9 @@ export const api = {
   /** The run; `wait` > 0: a long poll until it changes or the time ends (at most 25 s). */
   run: (id: string, wait: number, signal?: AbortSignal) => runCall<RunView>("GET", `/v1/runs/${enc(id)}${wait > 0 ? `?wait=${wait}` : ""}`, undefined, { signal }),
   cancelRun: (id: string) => runCall<RunView>("POST", `/v1/runs/${enc(id)}/cancel`),
+  /** Answer an open question of a run (route `owner`): the answer is the run's new state. */
+  answerRun: (id: string, questionId: string, body: { clientRequestId: string; values?: string[][]; fields?: Record<string, string | string[]> }) =>
+    runCall<RunView>("POST", `/v1/runs/${enc(id)}/questions/${enc(questionId)}`, body),
   access: (agentId: string) => call<AgentAccess>("GET", `/v1/agents/${enc(agentId)}/access`),
 
   chats: () => call<{ chats: Conversation[] }>("GET", "/v1/chats").then((r) => r.chats),

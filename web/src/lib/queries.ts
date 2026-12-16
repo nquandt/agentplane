@@ -178,6 +178,15 @@ export function useStartRun() {
   });
 }
 
+/** Answer an open question of a run: the answer is the run's new state (the question leaves it). */
+export function useAnswerRunQuestion(runId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ questionId, body }: { questionId: string; body: Parameters<typeof api.answerRun>[2] }) => api.answerRun(runId, questionId, body),
+    onSuccess: (run) => qc.setQueryData<RunView>(keys.run(run.id), run),
+  });
+}
+
 /** Cancel a run: the answer is its new state. */
 export function useCancelRun() {
   const qc = useQueryClient();
