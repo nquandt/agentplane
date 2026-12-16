@@ -100,7 +100,7 @@ describe("the input of the form", () => {
 
   test("the body of POST /v1/runs", () => {
     expect(runRequest("footing", "reader", { a: 1 }, null)).toEqual({ agent: "footing", persona: "reader", input: { a: 1 }, metadata: { source: "web-test-form" } });
-    expect(runRequest("footing", "author", {}, "4a1b")).toMatchObject({ identity: { mode: "on-behalf-of", subject: "4a1b" } });
+    expect(runRequest("footing", "author", {}, "4a1b")).toMatchObject({ identity: { mode: "on-behalf-of", subject: "4a1b" }, questions: { route: "owner" } });
   });
 });
 

@@ -17,8 +17,12 @@ export function QuestionCard({
   agentDisplay,
   canAnswer,
   parked,
+  send,
 }: {
-  conversationId: string;
+  /** The chat of the question; absent when `send` answers it (a run's question). */
+  conversationId?: string;
+  /** Sends the answer instead of the chat's answer call (a run's question). */
+  send?: (questionId: string, body: ReturnType<typeof answerBody>) => Promise<unknown>;
   question: Question;
   agentId: string;
   agentDisplay: string;
@@ -27,8 +31,9 @@ export function QuestionCard({
 }) {
   const parts = useMemo(() => answerParts(question), [question]);
   const [state, setState] = useState<Record<string, PartState>>(() => initialState(parts));
-  const answer = useAnswerQuestion(conversationId);
-  const sending = answer.isPending;
+  const answer = useAnswerQuestion(conversationId ?? "");
+  const [sendingOwn, setSendingOwn] = useState(false);
+  const sending = answer.isPending || sendingOwn;
   const [error, setError] = useState<string | null>(null);
   // One request ID for each answer that the person sends: a retry of the same answer gets the first result.
   const [requestId, setRequestId] = useState(newRequestId);
@@ -48,9 +53,15 @@ export function QuestionCard({
     setError(null);
     try {
       // On success the card leaves the cache's timeline (queries.ts, useAnswerQuestion).
-      await answer.mutateAsync({ questionId: question.id, body: answerBody(question, parts, state, requestId) });
+      const body = answerBody(question, parts, state, requestId);
+      if (send) {
+        setSendingOwn(true);
+        await send(question.id, body);
+      } else await answer.mutateAsync({ questionId: question.id, body });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSendingOwn(false);
     }
   };
 

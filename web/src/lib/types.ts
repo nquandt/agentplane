@@ -216,6 +216,8 @@ export interface RunView {
   error: { code: string; message: string; retryable: boolean } | null;
   /** The Sand session of the run; `url` when the deployment knows Sand's web app. */
   session?: { id: string; url: string | null } | null;
+  /** Route `owner`: the agent's open questions while the run waits for its person (docs/runs.md, "Questions"). */
+  questions?: { route: "owner"; waiting: { since: string; questions: Question[] } | null };
   /** Token use, when the server gives it (this version does not). */
   usage?: Record<string, number>;
 }

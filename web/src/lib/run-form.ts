@@ -165,7 +165,8 @@ export function inputProblems(schema: JsonSchema | null, input: unknown): string
 
 /** The body of `POST /v1/runs` (docs/runs.md): the agent, the persona and the input; a run for the person (R-7) on request. */
 export function runRequest(agent: string, persona: string, input: unknown, forMe: string | null): Record<string, unknown> {
-  return { agent, persona, input, ...(forMe ? { identity: { mode: "on-behalf-of", subject: forMe } } : {}), metadata: { source: "web-test-form" } };
+  // A run as my work may ask me: I am at the screen, and the run view shows its questions.
+  return { agent, persona, input, ...(forMe ? { identity: { mode: "on-behalf-of", subject: forMe }, questions: { route: "owner" } } : {}), metadata: { source: "web-test-form" } };
 }
 
 /** The statuses after which a run does not change. */
@@ -212,6 +213,8 @@ export function runErrorNext(code: string, retryable: boolean): string {
       return "Sand refused the session. Ask the operator of this deployment; the same run will fail again.";
     case "cancelled":
       return "The run was cancelled. Start a new run.";
+    case "unanswered":
+      return "Nobody answered the agent's question in time. Start the run again, and answer when it asks.";
     default:
       return retryable ? "Start the run again. If it fails again, open the Sand session and read the transcript." : "Read the error and change the input or the persona.";
   }

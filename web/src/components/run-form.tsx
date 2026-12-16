@@ -7,7 +7,8 @@ import { Button, ErrorNote, cx, inputClass } from "@/components/ui.tsx";
 import { RunProblem, api, newRequestId } from "@/lib/api.ts";
 import { duration } from "@/lib/format.ts";
 import { useIdentity, whenVisible } from "@/lib/hooks.ts";
-import { runPersonaQuery, runQuery, useCancelRun, useStartRun } from "@/lib/queries.ts";
+import { runPersonaQuery, runQuery, useAnswerRunQuestion, useCancelRun, useStartRun } from "@/lib/queries.ts";
+import { QuestionCard } from "@/components/question-card.tsx";
 import { keys } from "@/lib/query-keys.ts";
 import {
   formInput,
@@ -120,8 +121,8 @@ function RunForm({ detail }: { detail: RunPersonaDetail }) {
       <label className="flex items-start gap-2 text-[13px] text-fg-2">
         <input type="checkbox" className="mt-0.5" checked={forMe} onChange={(e) => setForMe(e.target.checked)} />
         <span>
-          Run as my work (on-behalf-of): the run uses your logins in Sand and only the repositories of its input. Clear it to
-          run as the agent.
+          Run as my work (on-behalf-of): the run uses your logins in Sand and only the repositories of its input, and the agent
+          may ask you a question here. Clear it to run as the agent.
         </span>
       </label>
       {problems.length > 0 && (
@@ -260,6 +261,7 @@ export function RunResult({ run, outputSchema }: { run: RunView; outputSchema: R
         {run.identity.mode === "on-behalf-of" && <span className="text-[12px] text-fg-3">· your work</span>}
         {run.resumes > 0 && <span className="text-[12px] text-fg-3">· {run.resumes} resume{run.resumes === 1 ? "" : "s"}</span>}
       </div>
+      {run.questions?.waiting && !done && <RunQuestions run={run} questions={run.questions.waiting.questions} />}
       {run.result && check && (
         <div className="space-y-1">
           <div className={cx("text-[12px] font-semibold", check.valid ? "text-ok" : "text-danger")} data-testid="run-output-check">
@@ -300,5 +302,18 @@ export function RunResult({ run, outputSchema }: { run: RunView; outputSchema: R
         {run.session && run.identity.mode === "service" && <span> · The agent owns this session in Sand: Sand may not show it to you.</span>}
       </div>
     </section>
+  );
+}
+
+/** The agent waits for the run's person: its open questions, each with a form. Agent Plane checks who may answer. */
+function RunQuestions({ run, questions }: { run: RunView; questions: NonNullable<NonNullable<RunView["questions"]>["waiting"]>["questions"] }) {
+  const answer = useAnswerRunQuestion(run.id);
+  return (
+    <div className="space-y-1" data-testid="run-questions">
+      <div className="text-[12px] font-semibold text-accent-text">The agent waits for your answer. The run waits up to 7 days; its time limit stops while it waits.</div>
+      {questions.map((q) => (
+        <QuestionCard key={q.id} question={q} agentId={run.agent} agentDisplay={run.agent} canAnswer parked={false} send={(questionId, body) => answer.mutateAsync({ questionId, body })} />
+      ))}
+    </div>
   );
 }
