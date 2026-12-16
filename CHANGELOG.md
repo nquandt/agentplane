@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.15.0
+
 - Runs can ask their person (feature `questions.owner`). A run request with `"questions": { "route": "owner" }` (and
   `identity.mode: on-behalf-of` or `requestedBy`) makes the Sand session with the question route `parent`. When the
   agent asks, the run stays `running` and shows `questions.waiting` with the open questions; the deadline and the
