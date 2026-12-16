@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The deploy profile field `sandWebUrl` may have a path (`https://<Sand host>/app`, where Sand serves its web app). Before, only `https://<host>` was accepted, so the session link went to `/s/<id>` and gave 404.
+
 ## 0.16.0
 
 - Web: a run of the test bench that runs as my work asks with the question route `owner`. While the agent waits, the

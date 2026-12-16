@@ -76,7 +76,9 @@ describe("scripts/deploy.ts", () => {
     expect(() => readProfile({ ...PROFILE, sandUrl: "http://sand.example" })).toThrow('"sandUrl" must be https://<host>');
     expect(() => readProfile({ ...PROFILE, sandWebUrl: "http://sand.example" })).toThrow('"sandWebUrl" must be https://<host>');
     expect(() => readProfile({ ...PROFILE, sandWebUrl: "https://sand.example/s/" })).toThrow('"sandWebUrl" must be https://<host>');
+    expect(() => readProfile({ ...PROFILE, sandWebUrl: "https://sand.example/app?x=1" })).toThrow('"sandWebUrl" must be https://<host>');
     expect(readProfile({ ...PROFILE, sandWebUrl: "https://sand.example" }).sandWebUrl).toBe("https://sand.example");
+    expect(readProfile({ ...PROFILE, sandWebUrl: "https://sand.example/app" }).sandWebUrl).toBe("https://sand.example/app");
     expect(() => readProfile({ ...PROFILE, runToolsGateway: "agentplane" })).toThrow("give both or neither");
     expect(() => readProfile({ ...PROFILE, runToolsGateway: "agentplane", runToolsCaller: "sand" })).toThrow('"runToolsCaller" must be service:');
     expect(() => readProfile({ ...PROFILE, sandSessionLimits: "on" })).toThrow('"sandSessionLimits" must be "1"');
