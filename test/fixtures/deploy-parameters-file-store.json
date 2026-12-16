@@ -31,7 +31,7 @@
       "value": "https://switchboard.<environment-domain>"
     },
     "sandWebUrl": {
-      "value": "https://sand.<environment-domain>"
+      "value": "https://sand-control.<environment-domain>/app"
     },
     "runToolsGateway": {
       "value": "agentplane"
@@ -98,7 +98,7 @@
       "value": "https://switchboard.<environment-domain>"
     },
     "sandWebUrl": {
-      "value": "https://sand.<environment-domain>"
+      "value": "https://sand-control.<environment-domain>/app"
     },
     "runToolsGateway": {
       "value": "agentplane"

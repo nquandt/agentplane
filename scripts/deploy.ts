@@ -111,7 +111,10 @@ export function readProfile(profile: unknown, env: Record<string, string | undef
   if (!UUID.test(read.clientId)) throw new Error('the profile field "clientId" must be a GUID (the app ID of Agent Plane\'s API)');
   if (!/^https:\/\/[^\s/]+\/?$/.test(read.sandUrl)) throw new Error('the profile field "sandUrl" must be https://<host> (Sand\'s API)');
   if (read.switchboardUrl !== undefined && !/^https:\/\/[^\s/]+\/?$/.test(read.switchboardUrl)) throw new Error('the profile field "switchboardUrl" must be https://<host>');
-  if (read.sandWebUrl !== undefined && !/^https:\/\/[^\s/]+\/?$/.test(read.sandWebUrl)) throw new Error('the profile field "sandWebUrl" must be https://<host> (Sand\'s web app)');
+  // Sand serves its web app under a path (https://<host>/app): the link is <sandWebUrl>/s/<session ID>.
+  if (read.sandWebUrl !== undefined && (!/^https:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(read.sandWebUrl) || /\/s\/*$/.test(read.sandWebUrl))) {
+    throw new Error('the profile field "sandWebUrl" must be https://<host>[/<path>] (Sand\'s web app, for example https://<host>/app)');
+  }
   if (!/^(api|https):\/\/\S+$/.test(read.sandAudience)) throw new Error('the profile field "sandAudience" must be api://<app ID> (or https://...) of Sand\'s API');
   if ((read.runToolsGateway === undefined) !== (read.runToolsCaller === undefined)) {
     throw new Error('the profile fields "runToolsGateway" and "runToolsCaller" go together: give both or neither');

@@ -182,10 +182,10 @@ describe("POST /v1/runs", () => {
       registry: () => registry,
       authenticate: devAuthenticator(),
       conversations: { store: new ConversationStore(), sand, environment: "dev" },
-      runs: { store: runs, now: () => clock, newId: () => `run_${++ids}`, sandWebUrl: "https://sand.example.com/" },
+      runs: { store: runs, now: () => clock, newId: () => `run_${++ids}`, sandWebUrl: "https://sand.example.com/app/" },
     });
     const linked = await start({ agent: "footing", input: INPUT });
-    expect(linked.body.session).toEqual({ id: (await sessionOf("run_1")), url: `https://sand.example.com/s/${(await sessionOf("run_1"))}` });
+    expect(linked.body.session).toEqual({ id: (await sessionOf("run_1")), url: `https://sand.example.com/app/s/${(await sessionOf("run_1"))}` });
   });
 
   test("the author persona gets only its enforced MCP tools", async () => {
