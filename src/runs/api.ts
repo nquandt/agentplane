@@ -10,7 +10,8 @@ import type { LoadedRunPersona, Registry } from "../registry/load.ts";
 import { instructionsKey } from "../registry/instructions.ts";
 import type { AgentDefinition, RunPersona } from "../registry/schema.ts";
 import { securityHeaders } from "../web.ts";
-import { MAX_WAIT_SECONDS, RunEngine, type RunSession } from "./engine.ts";
+import { MAX_WAIT_SECONDS, RunEngine, sandOwner, type RunSession } from "./engine.ts";
+import { AnswerBody, questionView } from "../questions.ts";
 import { runMcpServers, runPrompt } from "./instructions.ts";
 import { MAX_REPOSITORIES, narrowCapabilities, repositoryKey, sessionPolicy } from "./policy.ts";
 import { validateJson, type JsonSchema } from "./json-schema.ts";
@@ -31,6 +32,8 @@ export const ERROR_CODES = {
   not_found: 404,
   method_not_allowed: 405,
   idempotency_conflict: 409,
+  invalid_answer: 400,
+  not_open: 409,
   unavailable: 503,
   internal: 500,
 } as const;
@@ -61,7 +64,7 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}): 
 }
 
 /** What the run API offers (`features` of `GET /v1/agents`). */
-export const FEATURES = ["input.schema", "output.schema", "output.partial", "identity.service", "identity.on-behalf-of", "wait", "callback", "resume"] as const;
+export const FEATURES = ["input.schema", "output.schema", "output.partial", "identity.service", "identity.on-behalf-of", "wait", "callback", "resume", "questions.owner"] as const;
 
 /** The owner modes of `identity.mode`: the agent's own work, or a person's (R-7). */
 const IDENTITY_MODES = ["service", "on-behalf-of"];
@@ -104,6 +107,11 @@ export const RunRequest = z
       .optional(),
     /** A webhook for each change of status (docs/runs.md, "Webhooks"). The host must be registered for the caller. */
     callback: z.object({ url: z.string().min(1).max(2048) }).strict().optional(),
+    /**
+     * Who answers the agent's questions (docs/runs.md, "Questions"): `off` (the default) or `owner`, the person of
+     * the run (`identity.subject`, else `requestedBy`). The run waits while a question is open.
+     */
+    questions: z.object({ route: z.enum(["off", "owner"]) }).strict().optional(),
   })
   .strict();
 export type RunRequest = z.output<typeof RunRequest>;
@@ -317,6 +325,8 @@ export function runView(run: RunRecord, output?: JsonSchema | null, retentionDay
     expiresAt,
     ...(run.callbackUrl ? { callback: { url: run.callbackUrl } } : {}),
     resumes: run.resumes,
+    // Route `owner`: the agent's open questions while the run waits for its person (docs/runs.md, "Questions").
+    ...(run.questions === "owner" ? { questions: { route: "owner" as const, waiting: run.waiting ? { since: run.waiting.since, questions: run.waiting.questions } : null } } : {}),
     // The run's Sand session (the newest one, after a resume), for the people who debug the run. Sand decides who may
     // open it: its owner (the person of a run for a person), not every reader of the run.
     session: run.sessionId ? { id: run.sessionId, url: sandWebUrl ? `${sandWebUrl.replace(/\/+$/, "")}/s/${encodeURIComponent(run.sessionId)}` : null } : null,
@@ -421,6 +431,9 @@ export function createRunsApi(options: RunsOptions) {
     // R-7: a person's run is the person's work, in their Sand context, on the repositories of the run only.
     const owner = req.identity?.mode === "on-behalf-of" ? personOwner(req.identity.subject, caller) : null;
     const repositories = owner ? personRepositories(agent, persona, req.input) : null;
+    if (req.questions?.route === "owner" && !owner && !req.requestedBy) {
+      throw new Problem("invalid_request", "questions.route \"owner\" needs a person to answer: identity on-behalf-of, or requestedBy");
+    }
 
     let model: string | null = persona.model ?? null;
     if (req.model) {
@@ -468,6 +481,8 @@ export function createRunsApi(options: RunsOptions) {
       hintMark: 0,
       callbackUrl: req.callback?.url ?? null,
       resumes: 0,
+      questions: req.questions?.route ?? "off",
+      waiting: null,
       activitySeq: 0,
       activityAt: null,
       identity,
@@ -524,6 +539,64 @@ export function createRunsApi(options: RunsOptions) {
     return run;
   }
 
+  /** The agent's open questions, read from Sand (route `owner` only; else none). */
+  async function openQuestions(run: RunRecord) {
+    if (run.questions !== "owner" || !run.sessionId || isTerminal(run.status)) return [];
+    try {
+      const requests = await options.sand.requests({ ...sandOwner(run), sessionId: run.sessionId, actor: answerer(run), status: "open" });
+      return requests.filter((entry) => entry.status === "open" && (entry.request.kind === "question" || entry.request.kind === "choice")).map(questionView);
+    } catch (cause) {
+      if (cause instanceof SandError) throw new Problem("unavailable", `cannot read the questions from Sand: ${cause.message}`);
+      throw cause;
+    }
+  }
+
+  /** The person who answers the run's questions: the person of the run, else the person who asked for it. */
+  const answerer = (run: RunRecord): string => run.owner ?? run.requestedBy ?? run.caller;
+
+  /**
+   * Answer the agent's open question (docs/runs.md, "Questions"). Who may: the run's person, or the caller that made the
+   * run (an app that shows the question to the person and sends the answer for them). Agent Plane is the parent of the
+   * session and sends the answer to Sand with the person as the actor. The first answer wins: a second gets `not_open`.
+   */
+  async function answer(request: Request, run: RunRecord, caller: Caller, questionId: string): Promise<RunRecord> {
+    if (run.questions !== "owner") throw new Problem("not_open", "the run does not take answers: it was made without questions.route \"owner\"");
+    if (isTerminal(run.status) || !run.sessionId) throw new Problem("not_open", `the run is ${run.status}: it has no open question`);
+    const person = answerer(run);
+    if (caller.principal !== person && caller.principal !== run.caller) throw new Problem("forbidden", "only the run's person, or the caller that made the run, may answer its questions");
+    let data: unknown;
+    try {
+      data = await request.json();
+    } catch {
+      throw new Problem("invalid_request", "the body must be JSON");
+    }
+    const parsed = AnswerBody.safeParse(data);
+    if (!parsed.success) {
+      throw new Problem("invalid_request", "the answer is not valid", parsed.error.issues.map((issue) => `${issue.path.join(".") || "(body)"}: ${issue.message}`));
+    }
+    const input = parsed.data;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${run.id}\nanswer\n${questionId}\n${caller.principal}\n${input.clientRequestId}`));
+    try {
+      await options.sand.answerRequest({
+        ...sandOwner(run),
+        sessionId: run.sessionId,
+        requestId: questionId,
+        actor: person,
+        actorName: caller.principal === person ? caller.name : null,
+        resolution: { type: "answer", values: input.values ?? [], ...(input.fields ? { fields: input.fields } : {}) },
+        clientRequestId: `ap-${Buffer.from(digest).toString("hex").slice(0, 32)}`,
+      });
+    } catch (cause) {
+      if (cause instanceof SandError && cause.status === 400 && cause.code === "invalid_answer") throw new Problem("invalid_answer", `${cause.message}. Change the answer and send it again.`);
+      if (cause instanceof SandError && (cause.status === 409 || cause.status === 404)) {
+        throw new Problem("not_open", "the question is not open any more: it was answered, the agent canceled it, or the turn ended. Read the run again.");
+      }
+      if (cause instanceof SandError) throw new Problem("unavailable", `Sand did not take the answer: ${cause.message}`);
+      throw cause;
+    }
+    return engine.advance(run, prompt(run));
+  }
+
   async function route(request: Request, registry: Registry, caller: Caller, parts: string[], url: URL): Promise<Response> {
     const get = request.method === "GET" || request.method === "HEAD";
     if (parts.length === 2) {
@@ -544,6 +617,16 @@ export function createRunsApi(options: RunsOptions) {
       if (request.method !== "POST") throw new Problem("method_not_allowed", "use POST");
       const run = await engine.cancel(await find(registry, caller, id));
       return json(view(registry, run), 202, location(run));
+    }
+    if (parts[3] === "questions" && parts.length === 4) {
+      if (!get) throw new Problem("method_not_allowed", "use GET");
+      const run = await find(registry, caller, id);
+      return json({ questions: await openQuestions(run) }, 200);
+    }
+    if (parts[3] === "questions" && parts.length === 5) {
+      if (request.method !== "POST") throw new Problem("method_not_allowed", "use POST");
+      const run = await answer(request, await find(registry, caller, id), caller, decodeURIComponent(parts[4]!));
+      return json(view(registry, run), 200, location(run));
     }
     if (parts.length === 5 && parts[3] === "artifacts") {
       if (!get) throw new Problem("method_not_allowed", "use GET");

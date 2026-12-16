@@ -20,6 +20,7 @@
  *   and the sweep tries again, up to `MAX_CLEANUP_ATTEMPTS` tries in all.
  */
 import type { SessionPolicy } from "./policy.ts";
+import { questionView, type QuestionView } from "../questions.ts";
 import type { SandClient, SandItem, SandMcpServer, SandOwner, SandStoredItem } from "../sand.ts";
 import { SandError } from "../sand.ts";
 import { validateJson, type JsonSchema } from "./json-schema.ts";
@@ -32,6 +33,9 @@ export const MAX_WAIT_SECONDS = 25;
 /** Resumes of one run (R-10). */
 export const MAX_RESUMES = 2;
 /** A running turn with no Sand activity for this long is stopped and resumed (R-11). */
+/** How long a run waits for its person's answer (questions route `owner`) before it fails as `unanswered`. */
+export const ANSWER_WAIT_SECONDS = 7 * 86_400;
+
 export const INACTIVITY_SECONDS = 300;
 /** Tries to delete the sandbox of a finished run: the first at the end, the rest at the sweeps. */
 export const MAX_CLEANUP_ATTEMPTS = 5;
@@ -65,6 +69,8 @@ export interface EngineOptions {
   onChange?: (run: RunRecord, before: RunRecord) => void | Promise<void>;
   /** No Sand activity for this long: stop the turn and resume (default `INACTIVITY_SECONDS`). */
   inactivitySeconds?: number;
+  /** How long a run waits for its person's answer (route `owner`); default ANSWER_WAIT_SECONDS. */
+  answerWaitSeconds?: number;
   /** At a run's end: delete its sandbox (default `delete`), or keep it. */
   sandboxCleanup?: SandboxCleanupMode;
   /** Where a failed sandbox delete is logged (default `console.error`). */
@@ -307,10 +313,15 @@ export class RunEngine {
           instructions: session.instructions,
           ...(session.mcp ? { mcp: session.mcp } : {}),
           policy: session.policy,
-          // A run has no channel for the agent's questions: the agent decides and reports (Sand E6, route "off").
-          questions: { route: "off" },
+          // Route "owner": Agent Plane is the parent of the agent's questions and the run's person answers them
+          // (POST /v1/runs/{id}/answers). Else the run has no channel for them: the agent decides and reports.
+          questions: { route: run.questions === "owner" ? "parent" : "off" },
           ...(run.model ? { model: run.model } : {}),
-          ...(this.options.sessionLimits ? { limits: { timeoutSeconds: run.timeoutSeconds, ...(run.maxTurns ? { maxTurns: run.maxTurns } : {}) } } : {}),
+          // A run that waits for its person's answer: Agent Plane stops the deadline while it waits, Sand cannot. Sand
+          // gets the turn limit only; Agent Plane enforces the time.
+          ...(this.options.sessionLimits && (run.questions !== "owner" || run.maxTurns)
+            ? { limits: { ...(run.questions === "owner" ? {} : { timeoutSeconds: run.timeoutSeconds }), ...(run.maxTurns ? { maxTurns: run.maxTurns } : {}) } }
+            : {}),
           clientRequestId: await stableId("run-session", run.resumes === 0 ? run.id : `${run.id}/r${run.resumes}`),
         });
         run = await this.save(run, { sessionId: ref.sessionId, sandboxId: ref.sandboxId || null, activitySeq: 0 });
@@ -343,7 +354,14 @@ export class RunEngine {
   /** Move a run on, as far as Sand's state allows now. `prompt` is the first prompt (made from the input). */
   async advance(run: RunRecord, prompt: string): Promise<RunRecord> {
     if (isTerminal(run.status)) return run;
-    if (this.now().getTime() >= Date.parse(run.deadlineAt)) {
+    if (run.waiting) {
+      // The deadline stops while the run waits for its person; the wait has its own limit.
+      const limit = (this.options.answerWaitSeconds ?? ANSWER_WAIT_SECONDS) * 1000;
+      if (this.now().getTime() - Date.parse(run.waiting.since) >= limit) {
+        await this.stop(run);
+        return this.fail(run, "failed", { code: "unanswered", message: `nobody answered the agent's question in ${Math.round(limit / 86_400_000)} days` });
+      }
+    } else if (this.now().getTime() >= Date.parse(run.deadlineAt)) {
       await this.stop(run);
       return this.fail(run, "timed_out", { code: "timeout", message: `the run passed its deadline (${run.timeoutSeconds} s)` });
     }
@@ -365,7 +383,13 @@ export class RunEngine {
       if (error instanceof SandError && error.status === 404) return this.resume(run, { code: "internal", message: "the Sand session of the run is gone" }, true);
       return (await this.revoked(run, error)) ?? run;
     }
-    if (status === "running") return this.heartbeat(run);
+    if (status === "running") {
+      if (run.questions === "owner") {
+        const waited = await this.questions(run);
+        if (waited) return waited;
+      }
+      return this.heartbeat(run);
+    }
     if (status === "failed") {
       const transcript = await sand.transcript({ ...who, after: 0 }).catch(() => null);
       const reason = transcript?.failureError ?? "the turn failed";
@@ -379,6 +403,34 @@ export class RunEngine {
       return this.resume(run, { code: "internal", message: "Sand stopped the turn" }, false);
     }
     return this.output(run);
+  }
+
+  /**
+   * Route `owner`: the agent's open questions. Open ones: the run waits (and shows them); the deadline and the
+   * inactivity check stop. When the last one is answered: the deadline moves on by the time waited. Null: not waiting
+   * (the heartbeat goes on). A failed read changes nothing this time.
+   */
+  private async questions(run: RunRecord): Promise<RunRecord | null> {
+    let open: QuestionView[];
+    try {
+      const requests = await this.options.sand.requests({ ...sandOwner(run), sessionId: run.sessionId!, actor: actorOf(run), status: "open" });
+      open = requests.filter((entry) => entry.status === "open" && (entry.request.kind === "question" || entry.request.kind === "choice")).map(questionView);
+    } catch {
+      return run.waiting ? run : null;
+    }
+    const now = this.now();
+    if (open.length > 0) {
+      const same = run.waiting && run.waiting.questions.map((q) => q.id).join() === open.map((q) => q.id).join();
+      if (same) return run;
+      return this.save(run, { waiting: { since: run.waiting?.since ?? now.toISOString(), questions: open } });
+    }
+    if (!run.waiting) return null;
+    const waited = Math.max(0, now.getTime() - Date.parse(run.waiting.since));
+    return this.save(run, {
+      waiting: null,
+      deadlineAt: new Date(Date.parse(run.deadlineAt) + waited).toISOString(),
+      activityAt: now.toISOString(),
+    });
   }
 
   /**
