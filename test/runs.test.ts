@@ -792,7 +792,7 @@ describe("OpenAPI", () => {
   test("GET /v1/openapi.json needs no sign-in", async () => {
     const { status, body } = await call("GET", "/v1/openapi.json", null);
     expect(status).toBe(200);
-    expect(Object.keys(body.paths)).toEqual(["/v1/agents", "/v1/agents/{id}/personas/{persona}", "/v1/runs", "/v1/runs/{id}", "/v1/runs/{id}/cancel", "/v1/runs/{id}/artifacts/{name}"]);
+    expect(Object.keys(body.paths)).toEqual(["/v1/agents", "/v1/agents/{id}/personas/{persona}", "/v1/runs", "/v1/runs/{id}", "/v1/runs/{id}/cancel", "/v1/runs/{id}/questions", "/v1/runs/{id}/questions/{question}", "/v1/runs/{id}/artifacts/{name}"]);
   });
 });
 
@@ -1015,5 +1015,91 @@ describe("the sandbox at the end of a run", () => {
     expect((await runs.get("run_1"))!).toMatchObject({ status: "cancelled", sandboxId: null, sandboxCleanup: null });
     expect(sand.deleteTries).toBe(0);
     sand.createSession = createSession;
+  });
+});
+
+describe("questions to the run's person (questions.route owner)", () => {
+  const PERSON_ID = "66666666-6666-6666-6666-666666666666";
+  const person: As = { principal: `user:${PERSON_ID}` };
+  const AUTHOR_INPUT = { rulePackId: "b", ruleId: "readme", repoUrl: "https://github.com/acme/widgets.git" };
+  const AUTHOR_OUTPUT = { branch: "agent/footing/readme", summary: "Added a README." };
+  const ASK = { kind: "question" as const, title: "Which file holds the setup steps?", options: ["README.md", "docs/setup.md"], allowOther: true };
+  const forPerson = (extra: Record<string, unknown> = {}, key = "key-1") =>
+    start({ agent: "footing", persona: "author", input: AUTHOR_INPUT, identity: { mode: "on-behalf-of", subject: PERSON_ID }, questions: { route: "owner" }, ...extra }, footing, key);
+
+  test("the route needs a person; route off is the default", async () => {
+    const refused = await start({ agent: "footing", input: INPUT, questions: { route: "owner" } });
+    expect(refused.status).toBe(400);
+    expect(refused.body.errors ?? [refused.body.detail]).toBeDefined();
+    const plain = await start({ agent: "footing", input: INPUT }, footing, "key-2");
+    expect(plain.body.questions).toBeUndefined();
+    expect((await fakeSession(plain.body.id)).questions).toEqual({ route: "off" });
+    expect((await call("GET", "/v1/agents", footing)).body.agents[0].features).toContain("questions.owner");
+  });
+
+  test("an open question makes the run wait past its deadline; the answer goes to Sand as the person; the deadline moves on", async () => {
+    await setup({ sessionLimits: true });
+    const made = await forPerson();
+    expect(made.body.questions).toEqual({ route: "owner", waiting: null });
+    const session = await fakeSession("run_1");
+    expect(session.questions).toEqual({ route: "parent" });
+    // Sand gets no time limit: Agent Plane stops the deadline while the run waits.
+    expect(session.limits).toEqual({ maxTurns: 150 });
+    const asked = sand.ask(await sessionOf("run_1"), ASK);
+    clock = new Date(clock.getTime() + 60_000);
+    let view = (await call("GET", "/v1/runs/run_1", footing)).body;
+    expect(view.status).toBe("running");
+    expect(view.questions.waiting).toMatchObject({ since: "2026-12-09T10:01:00.000Z", questions: [{ id: asked, kind: "question", title: ASK.title, options: ASK.options, allowOther: true }] });
+    expect((await call("GET", "/v1/runs/run_1/questions", footing)).body.questions.map((q: any) => q.id)).toEqual([asked]);
+    // Two hours: past the deadline and the inactivity limit. The run still waits.
+    expect(Date.parse(made.body.deadlineAt)).toBeLessThan(clock.getTime() + 2 * 3_600_000);
+    clock = new Date(clock.getTime() + 2 * 3_600_000);
+    view = (await call("GET", "/v1/runs/run_1", footing)).body;
+    expect(view).toMatchObject({ status: "running", resumes: 0 });
+    // Another app may not answer; the caller that made the run answers for the person.
+    expect((await call("POST", `/v1/runs/run_1/questions/${asked}`, other, { clientRequestId: "a-1", values: [["README.md"]] })).status).toBe(404);
+    const answered = await call("POST", `/v1/runs/run_1/questions/${asked}`, footing, { clientRequestId: "a-1", values: [["README.md"]] });
+    expect(answered.status).toBe(200);
+    expect(answered.body.questions).toEqual({ route: "owner", waiting: null });
+    // The deadline moves on by the 2 hours that the run waited.
+    expect(Date.parse(answered.body.deadlineAt) - Date.parse(made.body.deadlineAt)).toBe(2 * 3_600_000);
+    const request = sand.requestsOf(await sessionOf("run_1")).find((entry) => entry.id === asked)!;
+    expect(request).toMatchObject({ status: "resolved", resolvedBy: person.principal });
+    // The first answer wins.
+    const again = await call("POST", `/v1/runs/run_1/questions/${asked}`, footing, { clientRequestId: "a-2", values: [["docs/setup.md"]] });
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe("not_open");
+    sand.finish(await sessionOf("run_1"), JSON.stringify(AUTHOR_OUTPUT));
+    expect((await call("GET", "/v1/runs/run_1", footing)).body.status).toBe("succeeded");
+  });
+
+  test("a run that nobody answers fails as unanswered after 7 days", async () => {
+    await forPerson();
+    sand.ask(await sessionOf("run_1"), ASK);
+    await call("GET", "/v1/runs/run_1", footing);
+    clock = new Date(clock.getTime() + 7 * 86_400_000);
+    const { body } = await call("GET", "/v1/runs/run_1", footing);
+    expect(body).toMatchObject({ status: "failed", error: { code: "unanswered", retryable: true } });
+    expect((await call("POST", "/v1/runs/run_1/questions/req-1", footing, { clientRequestId: "a-1", values: [["x"]] })).body.code).toBe("not_open");
+  });
+
+  test("a webhook goes out when a question opens and when it is answered", async () => {
+    await setup({ webhooks: true });
+    await forPerson({ callback: { url: HOOK } });
+    const before = (await runs.webhooks("run_1")).length;
+    const asked = sand.ask(await sessionOf("run_1"), ASK);
+    clock = new Date(clock.getTime() + 1000);
+    await call("GET", "/v1/runs/run_1", footing);
+    clock = new Date(clock.getTime() + 1000);
+    await call("POST", `/v1/runs/run_1/questions/${asked}`, footing, { clientRequestId: "a-1", values: [["README.md"]] });
+    const after = (await runs.webhooks("run_1")).map((delivery) => JSON.parse(delivery.body).status);
+    expect(after.slice(before)).toEqual(["running", "running"]);
+  });
+
+  test("a run without the route takes no answers", async () => {
+    await start({ agent: "footing", input: INPUT });
+    const { status, body } = await call("POST", "/v1/runs/run_1/questions/req-1", footing, { clientRequestId: "a-1", values: [["x"]] });
+    expect(status).toBe(409);
+    expect(body.code).toBe("not_open");
   });
 });

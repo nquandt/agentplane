@@ -43,9 +43,10 @@ import { mentionsAgent, threadPrompt, type ContextMessage } from "./mention.ts";
 import type { Registry } from "./registry/load.ts";
 import { effectivePersona, instructionsKey, mcpServers, threadInstructions, toolPattern } from "./registry/instructions.ts";
 import type { AgentDefinition, Principals } from "./registry/schema.ts";
-import { SandError, userItemId, type SandClient, type SandFormField, type SandQuestion, type SandRequest, type SandTranscript } from "./sand.ts";
+import { SandError, userItemId, type SandClient, type SandRequest, type SandTranscript } from "./sand.ts";
 import type { Conversation, ConversationKind, ConversationStore, ThreadMessage } from "./store.ts";
 import { securityHeaders } from "./web.ts";
+import { AnswerBody, questionView, type QuestionView } from "./questions.ts";
 import { UnavailableError } from "@agentplane/handoff";
 
 export interface DevPerson {
@@ -182,48 +183,6 @@ const ThreadBody = z
 const MessageBody = z.object({ content: Content, clientRequestId: RequestId }).strict();
 const MemberBody = z.object({ principal: z.string() }).strict();
 const InterruptBody = z.object({ clientRequestId: RequestId.optional() }).strict();
-const AnswerValue = z.union([z.string().max(10_000), z.array(z.string().max(10_000)).max(100)]);
-const AnswerBody = z
-  .object({
-    clientRequestId: RequestId,
-    /** One value list for each question of the request, in order. */
-    values: z.array(z.array(z.string().max(10_000)).max(100)).max(50).optional(),
-    /** By question ID (or number, from 1), or by form field name. */
-    fields: z.record(z.string().max(200), AnswerValue).optional(),
-  })
-  .strict()
-  .refine((input) => input.values !== undefined || input.fields !== undefined, { message: "give values or fields" });
-
-/** The agent's question as a conversation shows it (docs/api.md, `Question`). No raw HTML of a form. */
-export interface QuestionView {
-  id: string;
-  /** The Sand prompt of the turn that asks. */
-  turn: string | null;
-  kind: "question" | "choice";
-  title: string;
-  options: string[];
-  /** True: a value that is not an option is valid (free text). */
-  allowOther: boolean;
-  questions: SandQuestion[];
-  form: { fields: SandFormField[] } | null;
-  createdAt: string;
-}
-
-function questionView(request: SandRequest): QuestionView {
-  const asked = request.request;
-  return {
-    id: request.id,
-    turn: request.promptId,
-    kind: asked.kind as QuestionView["kind"],
-    title: asked.title,
-    options: asked.options ?? [],
-    allowOther: asked.allowOther === true,
-    questions: asked.questions ?? [],
-    form: asked.form ? { fields: asked.form.fields } : null,
-    createdAt: request.createdAt,
-  };
-}
-
 async function body<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
   let data: unknown;
   try {
@@ -977,7 +936,9 @@ export function createApi(options: ApiOptions): Api {
       log: options.runs.log,
       // A webhook for each change of status.
       onChange: async (run, before) => {
-        if (run.status !== before.status) await webhooks?.changed(run);
+        // A change of status, or of the open questions (a run that waits for its person): the caller reads the run.
+        const asked = (r: typeof run) => r.waiting?.questions.map((q) => q.id).join() ?? "";
+        if (run.status !== before.status || asked(run) !== asked(before)) await webhooks?.changed(run);
       },
     });
     runsApi = createRunsApi({

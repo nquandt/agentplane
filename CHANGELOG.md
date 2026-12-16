@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Runs can ask their person (feature `questions.owner`). A run request with `"questions": { "route": "owner" }` (and
+  `identity.mode: on-behalf-of` or `requestedBy`) makes the Sand session with the question route `parent`. When the
+  agent asks, the run stays `running` and shows `questions.waiting` with the open questions; the deadline and the
+  inactivity check stop while it waits. The run's person, or the caller that made the run, answers with
+  `POST /v1/runs/{id}/questions/{question}` (the first answer wins; a second gets `not_open`). After the answer the
+  deadline moves on by the time waited. After 7 days with no answer the run fails as `unanswered`. A webhook also goes
+  out when the open questions change. `GET /v1/runs/{id}/questions` reads them from Sand. The default stays `off`:
+  no change for other runs. The conversation question code moved to `src/questions.ts` (no change in behavior).
+
 ## 0.14.0
 
 - Web: the app reads the API through TanStack Query (5.108.7), as Footing web does. A page that was open before shows

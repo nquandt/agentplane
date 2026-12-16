@@ -117,6 +117,8 @@ const RUN_COLUMNS: [string, string][] = [
   ["sandbox_cleanup_error", "TEXT"],
   ["owner", "TEXT"],
   ["repositories", "TEXT"],
+  ["questions", "TEXT"],
+  ["waiting", "TEXT"],
 ];
 
 const COLUMNS_QUERY =

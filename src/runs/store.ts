@@ -3,6 +3,7 @@
  * its Sand session. The transcript stays in Sand. The schema is in src/schema.ts.
  */
 import { openSqliteFile, SqliteDb, type Db, type Tx } from "../db.ts";
+import type { QuestionView } from "../questions.ts";
 import { migrateSqlite } from "../schema.ts";
 
 export const RUN_STATUSES = ["queued", "running", "resuming", "succeeded", "failed", "cancelled", "timed_out"] as const;
@@ -19,6 +20,12 @@ export type SandboxCleanup = "pending" | "deleted" | "failed" | "kept";
 export interface RunError {
   code: string;
   message: string;
+}
+
+/** The agent's open questions of a run with the question route `owner`, and since when the run waits. */
+export interface RunWaiting {
+  since: string;
+  questions: QuestionView[];
 }
 
 export interface RunRecord {
@@ -65,6 +72,13 @@ export interface RunRecord {
   callbackUrl: string | null;
   /** Resumes so far (platform ADR 0013 amendment 8; at most 2, R-10). */
   resumes: number;
+  /**
+   * Who answers the agent's questions: `off` (the default; the agent has no ask tool and decides) or `owner` (the
+   * person of the run: `owner`, else `requestedBy`). Null in a record from before: `off`.
+   */
+  questions: "off" | "owner" | null;
+  /** The open questions while the run waits for its person; null when it does not wait. */
+  waiting: RunWaiting | null;
   /** The last Sand event cursor seen (the heartbeat), and when it last moved. */
   activitySeq: number;
   activityAt: string | null;
@@ -84,7 +98,7 @@ export interface RunRecord {
   deadlineAt: string;
 }
 
-const JSON_FIELDS = new Set(["metadata", "input", "error", "output", "outputs", "invalid", "repositories"]);
+const JSON_FIELDS = new Set(["metadata", "input", "error", "output", "outputs", "invalid", "repositories", "waiting"]);
 const COLUMNS: Record<keyof RunRecord, string> = {
   id: "id",
   agent: "agent",
@@ -113,6 +127,8 @@ const COLUMNS: Record<keyof RunRecord, string> = {
   hintMark: "hint_mark",
   callbackUrl: "callback_url",
   resumes: "resumes",
+  questions: "questions",
+  waiting: "waiting",
   activitySeq: "activity_seq",
   activityAt: "activity_at",
   identity: "identity",

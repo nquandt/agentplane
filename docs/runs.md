@@ -215,6 +215,9 @@ Errors of the run paths are RFC 9457 `application/problem+json`: `{ type, title,
 | `forbidden` | 403 | The caller is not in the agent's invoke list; a person names another person in `identity.subject`. |
 | `not_found` | 404 | No such run, or the caller may not read it. Every artifact. |
 | `idempotency_conflict` | 409 | The same `Idempotency-Key` with another request. |
+| `invalid_answer` | 400 | Sand refused the answer (for example, a value that is not an option). |
+| `not_open` | 409 | The question is not open: answered, canceled by the agent, the turn ended, or the run takes no answers. |
+| `unavailable` | 503 | Sand did not answer. |
 
 ### `POST /v1/runs`
 
@@ -261,7 +264,7 @@ app, from `AGENTPLANE_SAND_WEB_URL` (`<that URL>/s/<session ID>`); null when it 
 run is the agent's: Sand may not show it to a person.
 
 Statuses: `queued`, `running`, `resuming`, `succeeded`, `failed`, `cancelled`, `timed_out`. `error.code` of a run:
-`no_output`, `output_invalid`, `provider_error`, `timeout`, `cancelled`, `internal`; for a run for a person also
+`no_output`, `output_invalid`, `provider_error`, `timeout`, `cancelled`, `unanswered`, `internal`; for a run for a person also
 `grant_required`, `login_required`, `policy_required` and `forbidden` (above). `retryable` is false for `cancelled`,
 `policy_required` and `forbidden`.
 
@@ -270,6 +273,26 @@ Statuses: `queued`, `running`, `resuming`, `succeeded`, `failed`, `cancelled`, `
 
 Who can read a run: the caller who made it, the agent's sponsors, and the auditors (`AgentPlane.Auditor`). A run for
 a person: the caller who made it and the person only. Others get 404.
+
+### Questions
+
+A run can ask its person (feature `questions.owner`). Send `"questions": { "route": "owner" }` with
+`identity.mode: on-behalf-of` or `requestedBy`; else the request is `invalid_request`. The default is `off`: the
+agent has no ask tool, and it decides and reports.
+
+1. Agent Plane makes the Sand session with the question route `parent`. Agent Plane is the parent of the questions.
+2. When the agent asks, the run stays `running` and shows `questions.waiting`: `since` and the open questions
+   (`id`, `kind`, `title`, `options`, `allowOther`, `questions`, `form`). A webhook goes out for the change.
+3. While the run waits, the deadline and the inactivity check stop. Sand gets no time limit for such a run (only
+   `maxTurns`); Agent Plane enforces the time.
+4. The run's person, or the caller that made the run (an app that shows the question to the person), sends
+   `POST /v1/runs/{id}/questions/{question}` with `{ clientRequestId, values }` or `{ clientRequestId, fields }`.
+   Agent Plane sends the answer to Sand with the person as the actor. The first answer wins; a second gets
+   `not_open`. The answer gives `200` with the run.
+5. When no question is open, the deadline moves on by the time waited and the same turn goes on.
+6. After 7 days with no answer, the run fails with the code `unanswered` (retryable).
+
+`GET /v1/runs/{id}/questions` reads the open questions from Sand directly.
 
 ### `POST /v1/runs/{id}/cancel`
 
@@ -314,7 +337,8 @@ persona allows.
 
 ## Webhooks
 
-Polling is the base; a webhook only says "read the run now". With `callback.url`, each change of status sends a
+Polling is the base; a webhook only says "read the run now". With `callback.url`, each change of status (and each
+change of the open questions of a run that waits for its person) sends a
 POST in the shape of [Standard Webhooks](https://www.standardwebhooks.com/), with an Entra token:
 
 - Body `{ "id": "run_…", "status": "succeeded", "updatedAt": "…" }`. No outputs: read the run (`GET`) for them.

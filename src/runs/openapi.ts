@@ -151,6 +151,42 @@ export function openApiDocument(version: string, personas: readonly OpenApiPerso
       "/v1/runs/{id}/cancel": {
         post: { summary: "Cancel a run. Idempotent.", parameters: [runId], responses: { "202": runAnswer("The run, cancelled (or as it ended)."), "404": problem("not_found.") } },
       },
+      "/v1/runs/{id}/questions": {
+        get: {
+          summary: "The agent's open questions (a run with questions.route owner; else none).",
+          parameters: [runId],
+          responses: { "200": { description: "{ questions: Question[] }" }, "404": problem("not_found."), "503": problem("unavailable.") },
+        },
+      },
+      "/v1/runs/{id}/questions/{question}": {
+        post: {
+          summary: "Answer the agent's open question: the run's person, or the caller that made the run. The first answer wins.",
+          parameters: [runId, { name: "question", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["clientRequestId"],
+                  properties: {
+                    clientRequestId: { type: "string", maxLength: 200 },
+                    values: { type: "array", items: { type: "array", items: { type: "string" } }, description: "One value list for each question of the request, in order." },
+                    fields: { type: "object", description: "By question ID (or number, from 1), or by form field name." },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": runAnswer("The run, moved on."),
+            "400": problem("invalid_request, invalid_answer."),
+            "403": problem("forbidden."),
+            "404": problem("not_found."),
+            "409": problem("not_open: answered already, canceled, the turn ended, or the run takes no answers."),
+          },
+        },
+      },
       "/v1/runs/{id}/artifacts/{name}": {
         get: {
           summary: "An artifact of a run. None in this version (Sand S6; the agent pushes its branch).",
@@ -187,6 +223,11 @@ export function openApiDocument(version: string, personas: readonly OpenApiPerso
               required: ["url"],
               properties: { url: { type: "string", format: "uri", description: "https on port 443, a host registered for the caller. Standard Webhooks; body {id, status, updatedAt}." } },
             },
+            questions: {
+              type: "object",
+              required: ["route"],
+              properties: { route: { enum: ["off", "owner"], description: "owner: the run's person answers the agent's questions; the run waits. Needs identity on-behalf-of or requestedBy." } },
+            },
           },
         },
         Run: {
@@ -212,6 +253,14 @@ export function openApiDocument(version: string, personas: readonly OpenApiPerso
             expiresAt: { type: ["string", "null"], format: "date-time", description: "The run is kept at least until then (7 days after its end); null while it is active." },
             callback: { type: "object", properties: { url: { type: "string" } } },
             resumes: { type: "integer", description: "Resumes of the run (at most 2)." },
+            questions: {
+              type: "object",
+              description: "A run with questions.route owner only. waiting: the open questions while the run waits for its person; null when it does not wait.",
+              properties: {
+                route: { const: "owner" },
+                waiting: { type: ["object", "null"], properties: { since: { type: "string", format: "date-time" }, questions: { type: "array", items: { type: "object" } } } },
+              },
+            },
             outputs: { type: "object", description: "The outputs that are set, each one valid. In every state, also failed (partial outputs)." },
             missing: { type: "array", items: { type: "string" }, description: "Required outputs that are not set." },
             invalid: {
