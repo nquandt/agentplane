@@ -12,3 +12,7 @@ environments:
     pools: [cloud-shared]
 a2a:
   acceptsFrom: [lab]
+# No personas: the link names no lead and no worker, and the agent's own instructions apply.
+orchestra:
+  projects:
+    - project: lab-scheduler

@@ -125,3 +125,58 @@ describe("api", () => {
     await store.close();
   });
 });
+
+describe("GET /v1/services/orchestra/projects/{key}/agents", () => {
+  const ORCHESTRA = "00000000-0000-0000-0000-0000000000f1";
+  const OTHER_SERVICE = "00000000-0000-0000-0000-0000000000f2";
+  const PATH = "/v1/services/orchestra/projects/lab-scheduler/agents";
+  const orchestraApi = createApi({ registry: () => registry, authenticate: devAuthenticator(), orchestra: { appId: ORCHESTRA } });
+  const call = async (handler: typeof api, path: string, principal?: string, roles = "AgentPlane.Invoke", method = "GET") => {
+    const headers: Record<string, string> = principal ? { "x-agentplane-principal": principal, "x-agentplane-roles": roles } : {};
+    const response = await handler(new Request(`http://local${path}`, { method, headers }));
+    return { status: response.status, body: (await response.json()) as any };
+  };
+
+  test("Orchestra's service gets the agents that name the project: personas' instructions, MCP servers; no identities", async () => {
+    const { status, body } = await call(orchestraApi, PATH, `service:${ORCHESTRA}`);
+    expect(status).toBe(200);
+    expect(body.items.map((item: any) => item.id)).toEqual(["lab", "platform"]);
+    const [lab, platform] = body.items;
+    expect(Object.keys(lab).sort()).toEqual(["description", "displayName", "id", "instructions", "lead", "mcp", "team", "worker"]);
+    expect(lab).toMatchObject({ id: "lab", displayName: "Lab", team: "lab", instructions: null });
+    expect(lab.lead.id).toBe("reviewer");
+    expect(lab.lead.instructions).toContain("Persona: reviewer.");
+    expect(lab.worker.id).toBe("researcher");
+    expect(lab.worker.instructions).toContain("Persona: researcher.");
+    expect(lab.mcp).toEqual({ servers: { default: { gateway: "default", tools: ["github__*", "confluence__*", "azure-devops__*"] } } });
+    // An agent with no personas: its own instructions, no lead and no worker.
+    expect(platform).toMatchObject({ id: "platform", team: "platform", lead: null, worker: null, mcp: null });
+    expect(platform.instructions).toContain('You are the agent "Platform" (platform)');
+    const text = JSON.stringify(body);
+    for (const secret of ["00000000-0000-0000-0000-00000000c001", "00000000-0000-0000-0000-00000000c003", "lab-dev", "entraAgentId", "sandIdentity", "githubApp", "switchboardProfile", "read-only", "elevations", "sponsors", "invoke", "environments", "cloud-shared"]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  test("a project that no agent names: an empty list; a path that is not a project key: 400", async () => {
+    expect(await call(orchestraApi, "/v1/services/orchestra/projects/nobody-here/agents", `service:${ORCHESTRA}`)).toEqual({ status: 200, body: { items: [] } });
+    expect((await call(orchestraApi, "/v1/services/orchestra/projects/Lab_Scheduler/agents", `service:${ORCHESTRA}`)).status).toBe(400);
+    expect((await call(orchestraApi, "/v1/services/orchestra/projects/%E0%A4%A/agents", `service:${ORCHESTRA}`)).status).toBe(400);
+  });
+
+  test("another service, a person and an agent: 403; no sign-in: 401; another method: 405", async () => {
+    const other = await call(orchestraApi, PATH, `service:${OTHER_SERVICE}`);
+    expect(other).toEqual({ status: 403, body: { error: { code: "forbidden", message: expect.any(String) } } });
+    expect((await call(orchestraApi, PATH, `user:${PERSON}`, "")).status).toBe(403);
+    expect((await call(orchestraApi, PATH, `user:${LAB_SPONSOR}`, "AgentPlane.Auditor")).status).toBe(403);
+    expect((await call(orchestraApi, PATH, "agent:lab", "")).status).toBe(403);
+    expect((await call(orchestraApi, PATH)).status).toBe(401);
+    expect((await call(orchestraApi, PATH, `service:${ORCHESTRA}`, "AgentPlane.Invoke", "POST")).status).toBe(405);
+  });
+
+  test("not configured (no AGENTPLANE_ORCHESTRA_APP_ID): 404, also for the Orchestra service; another Orchestra path: 404", async () => {
+    expect((await call(api, PATH, `service:${ORCHESTRA}`)).status).toBe(404);
+    expect((await call(api, PATH)).status).toBe(404);
+    expect((await call(orchestraApi, "/v1/services/orchestra/projects/lab-scheduler", `service:${ORCHESTRA}`)).status).toBe(404);
+  });
+});

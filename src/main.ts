@@ -39,6 +39,8 @@
  *   AGENTPLANE_RUN_RETENTION_DAYS  days a run is kept after its end (expiresAt; default and least 7)
  *   AGENTPLANE_RUN_SANDBOX_CLEANUP  at a run's end: `delete` its Sand sandbox (default) or `keep` it (debugging)
  *   AGENTPLANE_SAND_WEB_URL    Sand's web app: a run's view links its session (<url>/s/<session ID>). Optional.
+ *   AGENTPLANE_ORCHESTRA_APP_ID  the app ID of Orchestra's service identity: the only caller of
+ *                              GET /v1/services/orchestra/projects/{key}/agents. Optional; not set: that path answers 404.
  *   AGENTPLANE_WEB_DIR         the built web app (default <repo>/web/dist)
  *   AGENTPLANE_SWITCHBOARD_URL Switchboard, to wake and keep alive with Sand (src/wake.ts). Optional.
  *   AGENTPLANE_WAKE=off        no pings to Sand and Switchboard
@@ -118,6 +120,12 @@ async function serve(): Promise<number> {
   if (hasErrors(problems)) {
     console.error("agentplane: the registry has errors; the service does not start");
     return 1;
+  }
+
+  const orchestraAppId = (env.AGENTPLANE_ORCHESTRA_APP_ID ?? "").trim().toLowerCase();
+  if (orchestraAppId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(orchestraAppId)) {
+    console.error("agentplane: AGENTPLANE_ORCHESTRA_APP_ID must be the app (client) ID of Orchestra's service identity (a GUID)");
+    return 2;
   }
 
   const dev = env.AGENTPLANE_DEV_AUTH === "1";
@@ -350,6 +358,7 @@ async function serve(): Promise<number> {
     conversations,
     runs,
     version,
+    ...(orchestraAppId ? { orchestra: { appId: orchestraAppId } } : {}),
     web: webHandler(webDir),
     onActivity: waker ? () => waker.activity() : undefined,
   });

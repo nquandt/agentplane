@@ -95,6 +95,7 @@ platform agent).
 | `AGENTPLANE_RUN_SANDBOX_CLEANUP` | At a run's end (`succeeded`, `failed`, `cancelled`, `timed_out`): `delete` its Sand sandbox (default) or `keep` it, for debugging. A failed delete is tried again at the sweep, 5 tries in all. docs/runs.md, "The end of a run". |
 | `AGENTPLANE_SAND_SESSION_LIMITS=1` | Send a run's deadline and turn limit to Sand (`limits`, Sand S5; a Sand without it refuses the field). Default off: Agent Plane checks the deadline at each read. |
 | `AGENTPLANE_SAND_WEB_URL` | Optional. Sand's web app (`https://<Sand host>/app`). Set: the run view gives a link to the run's session, `<URL>/s/<session ID>` (docs/runs.md). Not set: only the session ID. The deploy sets it from the profile field `sandWebUrl`. |
+| `AGENTPLANE_ORCHESTRA_APP_ID` | Optional. The app (client) ID of Orchestra's service identity, which has the app role `AgentPlane.Invoke`. Set: it alone may call `GET /v1/services/orchestra/projects/{key}/agents` (docs/api.md, "Orchestra's path"). Not set: that path answers 404. The deploy sets it from the profile field `orchestraAppId`. |
 | `AGENTPLANE_FAKE_SAND_DELAY_MS` | The time of a fake turn. Default 1500, so that the web app shows the "working" state. |
 | `AGENTPLANE_WEB_DIR` | The built web app. Default `<repo>/web/dist`. |
 | `AGENTPLANE_VERSION` | The version that `GET /v1/version` gives. Default: the version in `package.json`. The deploy sets the image tag. |
@@ -187,6 +188,7 @@ and Docker with `buildx`.
 | `runToolsGateway`, `runToolsCaller` | no, both or neither | `AGENTPLANE_RUN_TOOLS_GATEWAY` (`agentplane`), `AGENTPLANE_RUN_TOOLS_CALLER` (`service:<app ID of Sand's managed identity>`). |
 | `sandSessionLimits` | no | `"1"`: `AGENTPLANE_SAND_SESSION_LIMITS=1` (Sand 0.23.0 and later). |
 | `runSandboxCleanup` | no | `AGENTPLANE_RUN_SANDBOX_CLEANUP`: `delete` (the default) or `keep`. |
+| `orchestraAppId` | no | `AGENTPLANE_ORCHESTRA_APP_ID` (a GUID: the app ID of Orchestra's service identity). Not set: Orchestra's path answers 404. |
 | `store` | no | `{ "url": "https://<host>/<db>/" }`: the sqliteless store (`AGENTPLANE_DB_URL`). The token comes from the deploy's environment variable `AGENTPLANE_DB_TOKEN`, never from the profile. Not set: the URL from `AGENTPLANE_STORE_URL`, if set; otherwise the file store. See "The two stores". |
 | `webhooks` | no | `AGENTPLANE_WEBHOOKS`: the list `[{ caller, hosts, audience, secretEnv? }]` (or its JSON text), checked as the app checks it. No secret: a field other than these four is refused. |
 

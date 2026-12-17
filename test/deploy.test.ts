@@ -84,6 +84,8 @@ describe("scripts/deploy.ts", () => {
     expect(() => readProfile({ ...PROFILE, sandSessionLimits: "on" })).toThrow('"sandSessionLimits" must be "1"');
     expect(() => readProfile({ ...PROFILE, runSandboxCleanup: "never" })).toThrow('"runSandboxCleanup" must be "delete" or "keep"');
     expect(readProfile({ ...PROFILE, runSandboxCleanup: "keep" }).runSandboxCleanup).toBe("keep");
+    expect(() => readProfile({ ...PROFILE, orchestraAppId: "orchestra" })).toThrow('"orchestraAppId" must be a GUID');
+    expect(readProfile({ ...PROFILE, orchestraAppId: "00000000-0000-0000-0000-0000000000f1" }).orchestraAppId).toBe("00000000-0000-0000-0000-0000000000f1");
   });
 
   test("readProfile: webhooks are a list (or its JSON) with the app's checks, and never a secret", () => {
@@ -100,7 +102,7 @@ describe("scripts/deploy.ts", () => {
     const read = readProfile(example);
     expect(read.webhooks?.[0]?.secretEnv).toBe("AGENTPLANE_WEBHOOK_SECRET_FOOTING");
     expect(Object.keys(example).sort()).toEqual([
-      "clientId", "location", "resourceGroup", "runSandboxCleanup", "runToolsCaller", "runToolsGateway", "sandAudience", "sandSessionLimits", "sandUrl", "sandWebUrl", "switchboardUrl", "tenantId", "webhooks",
+      "clientId", "location", "orchestraAppId", "resourceGroup", "runSandboxCleanup", "runToolsCaller", "runToolsGateway", "sandAudience", "sandSessionLimits", "sandUrl", "sandWebUrl", "switchboardUrl", "tenantId", "webhooks",
     ]);
   });
 
@@ -149,7 +151,7 @@ describe("scripts/deploy.ts", () => {
     expect(app).not.toHaveProperty("registryName");
     expect(app).not.toHaveProperty("acrPullAssignmentName");
     // The optional settings not in the profile are empty: the template leaves their variables out.
-    for (const name of ["switchboardUrl", "sandWebUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup", "webhooks"]) {
+    for (const name of ["switchboardUrl", "sandWebUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup", "orchestraAppId", "webhooks"]) {
       expect(app[name]).toEqual({ value: "" });
     }
     expect(app.webhookSecrets).toEqual({ value: { list: [] } });

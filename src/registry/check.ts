@@ -165,6 +165,26 @@ export function checkRegistry(registry: Registry): Problem[] {
         warning(file, path, `"${source}" does not declare a call to "${agent.id}" (a2a.mayCall), thus this entry has no effect`);
       }
     }
+
+    // The Orchestra link (Orchestra docs/design/project-agents.md §3): the project key cannot be checked here (the
+    // link waits until the project exists); the personas can.
+    const projects = new Set<string>();
+    const conversationPersonas = new Set(agent.personas.map((persona) => persona.id));
+    for (const [index, link] of (agent.orchestra?.projects ?? []).entries()) {
+      const at = `orchestra.projects[${index}]`;
+      if (projects.has(link.project)) error(file, `${at}.project`, `the project "${link.project}" is there two times`);
+      projects.add(link.project);
+      for (const role of ["lead", "worker"] as const) {
+        const persona = link[role];
+        if (agent.personas.length === 0) {
+          if (persona !== undefined) error(file, `${at}.${role}`, `the agent has no conversation personas: leave ${role} out (the agent's own instructions apply)`);
+        } else if (persona === undefined) {
+          error(file, `${at}.${role}`, `name the ${role} persona: one of the agent's conversation personas (${[...conversationPersonas].join(", ")})`);
+        } else if (!conversationPersonas.has(persona)) {
+          error(file, `${at}.${role}`, `there is no conversation persona "${persona}" (${[...conversationPersonas].join(", ")})`);
+        }
+      }
+    }
   }
   return problems;
 }

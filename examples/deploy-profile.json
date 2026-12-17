@@ -11,6 +11,7 @@
   "runToolsCaller": "service:00000000-0000-0000-0000-0000000000c1",
   "sandSessionLimits": "1",
   "runSandboxCleanup": "delete",
+  "orchestraAppId": "00000000-0000-0000-0000-0000000000f1",
   "webhooks": [
     {
       "caller": "service:00000000-0000-0000-0000-0000000000d1",

@@ -9,7 +9,7 @@ Agent Plane.
 | --- | --- |
 | `src/registry/schema.ts` | The schema of one file (zod). |
 | `src/registry/load.ts` | Reads a registry folder. A registry with an error is refused as a whole. |
-| `src/registry/check.ts` | The checks across files: pools, A2A edges, elevations, persona files, one identity for one agent. |
+| `src/registry/check.ts` | The checks across files: pools, A2A edges, elevations, persona files, one identity for one agent, the personas of the Orchestra link. |
 | `src/registry/instructions.ts` | What a Sand session of an agent gets: the instructions (header and persona file, at most 32 KiB) and the gateway tools of the grants. |
 | `src/auth.ts` | Turns a request into a `Caller` (Entra or dev). |
 | `src/access.ts` | The decisions, each with a reason code. |
@@ -24,6 +24,27 @@ Agent Plane.
 | `src/onboard.ts` | `agentplane agent new`: scaffolds an agent and prints the steps that need a person. |
 | `src/status.ts`, `src/vendor/platform-status.ts` | The optional status for the platform dashboard (README, "The platform dashboard"). |
 | `src/wake.ts` | Wakes Sand and Switchboard (`GET /healthz`) at the start and on a person's activity, and keeps them up while people use Agent Plane. |
+
+## The Orchestra link
+
+An agent definition can name the Orchestra projects that the agent works on (Orchestra
+`docs/design/project-agents.md` §3). The block is optional:
+
+```yaml
+orchestra:
+  projects:
+    - project: warehouse-management   # the Orchestra project key, ^[a-z][a-z0-9-]{1,39}$
+      lead: lead                      # a conversation persona of this agent: lead threads
+      worker: worker                  # a conversation persona of this agent: workers, dispatched items, the agent's runs
+```
+
+- At most 50 projects; a project key is there once for each agent. Two agents may name one project.
+- An agent with conversation personas names both `lead` and `worker`; each must be one of its conversation personas
+  (not a run persona). An agent with no personas leaves both out: its own instructions apply.
+- `agentplane check` cannot check that the project exists: the link waits until it does, in either order. The link is
+  active only when a project owner also picks the agent in Orchestra.
+- Orchestra reads the link with `GET /v1/services/orchestra/projects/{key}/agents` ([api.md](api.md), "Orchestra's
+  path"), as its service identity (`AGENTPLANE_ORCHESTRA_APP_ID`).
 
 ## Rules in the code
 
