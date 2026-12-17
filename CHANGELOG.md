@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.17.0
+
 - Registry: an agent definition can name the Orchestra projects that it works on, with the persona of lead threads
   and the persona of workers (`orchestra.projects`; Orchestra `docs/design/project-agents.md` §3). `agentplane check`
   refuses an unknown persona, a project key that is there two times, more than 50 projects, and a lead or worker on
