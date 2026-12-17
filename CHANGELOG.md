@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Registry: an agent definition can name the Orchestra projects that it works on, with the persona of lead threads
+  and the persona of workers (`orchestra.projects`; Orchestra `docs/design/project-agents.md` §3). `agentplane check`
+  refuses an unknown persona, a project key that is there two times, more than 50 projects, and a lead or worker on
+  an agent with no personas. Optional: no change for the other definitions.
+- `GET /v1/services/orchestra/projects/{key}/agents`: the agents that name the project, with their team, the lead and
+  worker persona instructions (or the agent's own instructions) and the MCP servers; no identities and no Switchboard
+  profiles. Only for Orchestra's service identity, the app ID in the new setting `AGENTPLANE_ORCHESTRA_APP_ID`
+  (deploy profile field `orchestraAppId`); another caller gets 403, and without the setting the path answers 404.
+- `GET /v1/version` has `features` (additive): `["orchestra.projects"]`.
+
 ## 0.16.1
 
 - The deploy profile field `sandWebUrl` may have a path (`https://<Sand host>/app`, where Sand serves its web app). Before, only `https://<host>` was accepted, so the session link went to `/s/<id>` and gave 404.

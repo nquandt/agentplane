@@ -45,6 +45,9 @@
     "runSandboxCleanup": {
       "value": "delete"
     },
+    "orchestraAppId": {
+      "value": "00000000-0000-0000-0000-0000000000f1"
+    },
     "webhooks": {
       "value": "[{\"caller\":\"service:00000000-0000-0000-0000-0000000000d1\",\"hosts\":[\"hooks.footing.example\"],\"audience\":\"api://00000000-0000-0000-0000-0000000000e1\",\"secretEnv\":\"AGENTPLANE_WEBHOOK_SECRET_FOOTING\"}]"
     },
@@ -111,6 +114,9 @@
     },
     "runSandboxCleanup": {
       "value": "delete"
+    },
+    "orchestraAppId": {
+      "value": "00000000-0000-0000-0000-0000000000f1"
     },
     "webhooks": {
       "value": ""

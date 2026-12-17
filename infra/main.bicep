@@ -47,6 +47,8 @@ param sandSessionLimits string = ''
 @description('AGENTPLANE_RUN_SANDBOX_CLEANUP: delete (the default of the app) or keep the Sand sandbox of a run at its end. Empty: the default.')
 @allowed(['', 'delete', 'keep'])
 param runSandboxCleanup string = ''
+@description('AGENTPLANE_ORCHESTRA_APP_ID: the app ID of Orchestra\'s service identity, the only caller of GET /v1/services/orchestra/projects/{key}/agents. Empty: that path answers 404.')
+param orchestraAppId string = ''
 @description('AGENTPLANE_WEBHOOKS: JSON [{caller, hosts, audience, secretEnv?}], no secret (docs/runs.md, "Webhooks"). Empty: a run with a callback is refused.')
 param webhooks string = ''
 @secure()
@@ -167,6 +169,7 @@ var runEnv = concat(
   empty(runToolsCaller) ? [] : [{ name: 'AGENTPLANE_RUN_TOOLS_CALLER', value: runToolsCaller }],
   empty(sandSessionLimits) ? [] : [{ name: 'AGENTPLANE_SAND_SESSION_LIMITS', value: sandSessionLimits }],
   empty(runSandboxCleanup) ? [] : [{ name: 'AGENTPLANE_RUN_SANDBOX_CLEANUP', value: runSandboxCleanup }],
+  empty(orchestraAppId) ? [] : [{ name: 'AGENTPLANE_ORCHESTRA_APP_ID', value: orchestraAppId }],
   empty(webhooks) ? [] : [{ name: 'AGENTPLANE_WEBHOOKS', value: webhooks }],
   map(webhookSecrets.?list ?? [], s => { name: s.env, secretRef: s.secret })
 )

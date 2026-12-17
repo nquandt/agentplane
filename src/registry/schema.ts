@@ -196,6 +196,33 @@ export const Environment = z
   })
   .strict();
 
+/** An Orchestra project key (Orchestra docs/design/project-agents.md §4). */
+export const ProjectKey = z.string().regex(/^[a-z][a-z0-9-]{1,39}$/, "must be an Orchestra project key: lower case letters, digits and '-', starting with a letter (2 to 40 characters)");
+
+/**
+ * One Orchestra project that the agent works on (Orchestra docs/design/project-agents.md §3). The link is active only
+ * when a project owner also picks the agent in Orchestra. `lead` and `worker` name conversation personas of the agent;
+ * an agent with no personas leaves both out (its agent-level instructions apply).
+ */
+export const OrchestraProject = z
+  .object({
+    project: ProjectKey,
+    /** The persona of a lead thread. */
+    lead: Id.optional(),
+    /** The persona of workers, dispatched items and the agent's own runs. */
+    worker: Id.optional(),
+  })
+  .strict();
+
+/** The most Orchestra projects that one agent names. */
+export const MAX_ORCHESTRA_PROJECTS = 50;
+
+export const Orchestra = z
+  .object({
+    projects: z.array(OrchestraProject).max(MAX_ORCHESTRA_PROJECTS, `at most ${MAX_ORCHESTRA_PROJECTS} projects`).default([]),
+  })
+  .strict();
+
 export const AgentDefinition = z
   .object({
     id: Id,
@@ -227,6 +254,8 @@ export const AgentDefinition = z
       })
       .strict()
       .default({ mayCall: [], acceptsFrom: [] }),
+    /** The Orchestra projects that the agent works on (Orchestra docs/design/project-agents.md §3). Optional. */
+    orchestra: Orchestra.optional(),
   })
   .strict();
 
@@ -253,4 +282,5 @@ export type Principals = z.output<typeof Principals>;
 export type Persona = z.output<typeof Persona>;
 export type RunPersona = z.output<typeof RunPersona>;
 export type Pool = z.output<typeof Pool>;
+export type OrchestraProject = z.output<typeof OrchestraProject>;
 export type Tier = z.output<typeof Tier>;

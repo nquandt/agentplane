@@ -29,3 +29,10 @@ elevations: []
 a2a:
   mayCall: [platform]
   acceptsFrom: [payments]
+# The Orchestra projects that the agent works on (Orchestra docs/design/project-agents.md §3). The link is active
+# when a project owner also picks the agent in Orchestra.
+orchestra:
+  projects:
+    - project: lab-scheduler      # the Orchestra project key
+      lead: reviewer              # the persona of lead threads
+      worker: researcher          # the persona of workers, dispatched items and the agent's own runs

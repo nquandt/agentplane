@@ -21,6 +21,9 @@
  * - `POST /v1/runs`, `GET /v1/runs/{id}` (`?wait=` at most 25 s), `POST /v1/runs/{id}/cancel`,
  *   `GET /v1/runs/{id}/artifacts/{name}`, `GET /v1/agents/{id}/personas/{persona}`, `GET /v1/openapi.json` (sign-in optional)
  *
+ * Orchestra's service identity (`AGENTPLANE_ORCHESTRA_APP_ID`), app-only with `AgentPlane.Invoke`:
+ * - `GET /v1/services/orchestra/projects/{key}/agents`: the agents whose registry names the project
+ *
  * Other GET paths: the web app (`web.ts`), when it is configured.
  *
  * In a thread, the agent answers only a message that mentions it (src/mention.ts); the other messages are stored here
@@ -36,13 +39,13 @@ import { openApiDocument, type OpenApiPersona } from "./runs/openapi.ts";
 import type { RunStore } from "./runs/store.ts";
 import { z } from "zod";
 import { canInvoke, canMaintain, canRead, canWrite, type Decision } from "./access.ts";
-import { AUDITOR_ROLE, AuthError, parsePrincipal, type Authenticator, type Caller } from "./auth.ts";
+import { AUDITOR_ROLE, AuthError, INVOKE_ROLE, parsePrincipal, type Authenticator, type Caller } from "./auth.ts";
 import { toActivity } from "./activity.ts";
 import { conversationStatus, threadMessageView, toMessages, turnState, type Message } from "./messages.ts";
 import { mentionsAgent, threadPrompt, type ContextMessage } from "./mention.ts";
 import type { Registry } from "./registry/load.ts";
 import { effectivePersona, instructionsKey, mcpServers, threadInstructions, toolPattern } from "./registry/instructions.ts";
-import type { AgentDefinition, Principals } from "./registry/schema.ts";
+import { ProjectKey, type AgentDefinition, type Principals } from "./registry/schema.ts";
 import { SandError, userItemId, type SandClient, type SandRequest, type SandTranscript } from "./sand.ts";
 import type { Conversation, ConversationKind, ConversationStore, ThreadMessage } from "./store.ts";
 import { securityHeaders } from "./web.ts";
@@ -121,6 +124,11 @@ export interface ApiOptions {
     /** Where a failed sandbox delete is logged (default `console.error`; tests inject one). */
     log?: (line: string) => void;
   };
+  /**
+   * Orchestra (Orchestra docs/design/project-agents.md §7): the app ID of its service identity, the only caller of
+   * `GET /v1/services/orchestra/...` (`AGENTPLANE_ORCHESTRA_APP_ID`). Not set: those paths answer 404.
+   */
+  orchestra?: { appId: string };
   /** The web app, for the GET paths that are not API paths. */
   web?: (request: Request) => Promise<Response>;
   /** A person's authenticated request (wake.ts). Not for agents, unauthenticated paths or refused sign-ins. */
@@ -271,6 +279,36 @@ function agentDetail(registry: Registry, agent: AgentDefinition, caller: Caller,
     },
     access: { invoke: decisionView(invoke), maintain: decisionView(maintain), readInstructions },
   };
+}
+
+/** The capabilities of this deployment, in `GET /v1/version`. Another product checks one before it uses it. */
+export const FEATURES = ["orchestra.projects"] as const;
+
+/**
+ * `GET /v1/services/orchestra/projects/{key}/agents` (Orchestra docs/design/project-agents.md §7): the agents whose
+ * registry names the project, with the instructions of the lead and worker personas and the agent's MCP servers.
+ * No identities, no environments, no Switchboard profiles, no access lists.
+ */
+function orchestraProjectAgents(registry: Registry, key: string, gateway: string) {
+  const items = [];
+  for (const agent of registry.agents.values()) {
+    const link = agent.orchestra?.projects.find((entry) => entry.project === key);
+    if (!link) continue;
+    const persona = (id: string | undefined) => (id === undefined ? null : { id, instructions: registry.instructions.get(instructionsKey(agent.id, id)) ?? null });
+    const servers = mcpServers(agent, gateway);
+    items.push({
+      id: agent.id,
+      displayName: agent.displayName,
+      description: agent.description,
+      team: agent.team,
+      lead: persona(link.lead),
+      worker: persona(link.worker),
+      // An agent with no persona: the instructions of its sessions.
+      instructions: agent.personas.length === 0 ? (registry.instructions.get(instructionsKey(agent.id)) ?? null) : null,
+      mcp: servers ? { servers } : null,
+    });
+  }
+  return { items };
 }
 
 /**
@@ -961,7 +999,7 @@ export function createApi(options: ApiOptions): Api {
     const parts = url.pathname.split("/").filter(Boolean);
     const get = request.method === "GET" || request.method === "HEAD";
     if (url.pathname === "/healthz") return json({ ok: true });
-    if (url.pathname === "/v1/version") return json({ version: options.version ?? "dev", api: API_VERSION, requires: REQUIRES });
+    if (url.pathname === "/v1/version") return json({ version: options.version ?? "dev", api: API_VERSION, requires: REQUIRES, features: [...FEATURES] });
     if (url.pathname === "/config.json") {
       if (!get) return error(405, "method_not_allowed", "use GET");
       return options.config ? json(options.config) : error(404, "not_found", "no client configuration");
@@ -986,6 +1024,26 @@ export function createApi(options: ApiOptions): Api {
     }
 
     const runPath = parts[1] === "runs";
+    if (parts[1] === "services" && parts[2] === "orchestra") {
+      // Orchestra's own paths (Orchestra docs/design/project-agents.md §7): for its service identity only.
+      const orchestra = options.orchestra;
+      const projectAgents = parts.length === 6 && parts[3] === "projects" && parts[5] === "agents";
+      if (!orchestra || !projectAgents) return error(404, "not_found", "no such path");
+      let orchestraCaller: Caller;
+      try {
+        orchestraCaller = await options.authenticate(request);
+      } catch (cause) {
+        if (cause instanceof AuthError) return error(401, "unauthenticated", cause.message);
+        throw cause;
+      }
+      const isOrchestra = !!orchestraCaller.serviceId && orchestraCaller.serviceId === orchestra.appId.toLowerCase() && orchestraCaller.roles.includes(INVOKE_ROLE);
+      if (!isOrchestra) return error(403, "forbidden", "only Orchestra's service identity calls this path");
+      if (!get) return error(405, "method_not_allowed", "use GET");
+      // A key has no characters that need encoding: the path segment is the key.
+      const key = parts[4]!;
+      if (!ProjectKey.safeParse(key).success) return error(400, "invalid", "the path does not have an Orchestra project key");
+      return json(orchestraProjectAgents(options.registry(), key, options.conversations?.gateway || "default"));
+    }
     if (parts[1] === "run-tools") {
       // The output tools of runs (MCP), for Sand's gateway only.
       const tools = options.runs?.tools;

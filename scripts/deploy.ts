@@ -45,7 +45,7 @@ import { parseWebhookCallers } from "../src/runs/webhooks.ts";
 /** The fields of a profile that every deploy needs. */
 export const REQUIRED_FIELDS = ["resourceGroup", "location", "tenantId", "clientId", "sandUrl", "sandAudience"] as const;
 /** The optional string fields. Not set: the setting is off (or the app's default). */
-export const OPTIONAL_FIELDS = ["switchboardUrl", "sandWebUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup"] as const;
+export const OPTIONAL_FIELDS = ["switchboardUrl", "sandWebUrl", "runToolsGateway", "runToolsCaller", "sandSessionLimits", "runSandboxCleanup", "orchestraAppId"] as const;
 
 /** One caller of run webhooks (docs/runs.md, "Webhooks"): no secret, only the name of the variable that holds it. */
 export interface WebhookCallerSetting {
@@ -125,6 +125,9 @@ export function readProfile(profile: unknown, env: Record<string, string | undef
   if (read.sandSessionLimits !== undefined && read.sandSessionLimits !== "1") throw new Error('the profile field "sandSessionLimits" must be "1" (or left out: off)');
   if (read.runSandboxCleanup !== undefined && read.runSandboxCleanup !== "delete" && read.runSandboxCleanup !== "keep") {
     throw new Error('the profile field "runSandboxCleanup" must be "delete" or "keep" (or left out: delete)');
+  }
+  if (read.orchestraAppId !== undefined && !UUID.test(read.orchestraAppId)) {
+    throw new Error('the profile field "orchestraAppId" must be a GUID (the app ID of Orchestra\'s service identity)');
   }
   return read;
 }
@@ -339,6 +342,7 @@ export function templateParameters(input: {
     runToolsCaller: profile.runToolsCaller ?? "",
     sandSessionLimits: profile.sandSessionLimits ?? "",
     runSandboxCleanup: profile.runSandboxCleanup ?? "",
+    orchestraAppId: profile.orchestraAppId ?? "",
     webhooks: input.webhooks?.json ?? "",
     webhookSecrets: { list: input.webhooks?.secrets ?? [] },
     platformStatusKey: input.status?.key ?? "",

@@ -265,4 +265,62 @@ ${persona("    tools: { mcp: [github], shell: false }\n    skills: [../../secret
       'error: agents/x.yaml runPersonas[0].output: /properties/bad-name: an output name is a letter, then letters, digits or "_" (at most 60): it is part of the tool name',
     ]);
   });
+
+  describe("the Orchestra link (orchestra.projects)", () => {
+    const PERSONAS = "personas:\n  - { id: lead, description: d }\n  - { id: worker, description: d }\n";
+    const link = (entries: string) => `orchestra:\n  projects:\n${entries}`;
+
+    test("a good block loads: lead and worker are conversation personas; an agent with no personas names neither", () => {
+      const { registry, problems } = loadRegistry(
+        registryDir({
+          "pools.yaml": POOLS,
+          "agents/a.yaml": agentYaml("a", PERSONAS + link("    - { project: warehouse-management, lead: lead, worker: worker }\n    - { project: ops, lead: worker, worker: worker }\n")),
+          "agents/b.yaml": agentYaml("b", link("    - project: warehouse-management\n")),
+          "agents/c.yaml": agentYaml("c"),
+        }),
+      );
+      expect(problems).toEqual([]);
+      expect(registry.agents.get("a")!.orchestra!.projects).toEqual([
+        { project: "warehouse-management", lead: "lead", worker: "worker" },
+        { project: "ops", lead: "worker", worker: "worker" },
+      ]);
+      expect(registry.agents.get("b")!.orchestra!.projects).toEqual([{ project: "warehouse-management" }]);
+      expect(registry.agents.get("c")!.orchestra).toBeUndefined();
+    });
+
+    test("an unknown persona is an error", () => {
+      const root = registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a", PERSONAS + link("    - { project: ops, lead: boss, worker: worker }\n")) });
+      expect(messages(root)).toEqual(['error: agents/a.yaml orchestra.projects[0].lead: there is no conversation persona "boss" (lead, worker)']);
+    });
+
+    test("an agent with personas names both; an agent with no personas names neither", () => {
+      const missing = registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a", PERSONAS + link("    - { project: ops, lead: lead }\n")) });
+      expect(messages(missing)).toEqual(["error: agents/a.yaml orchestra.projects[0].worker: name the worker persona: one of the agent's conversation personas (lead, worker)"]);
+      const none = registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a", link("    - { project: ops, lead: lead }\n")) });
+      expect(messages(none)).toEqual(["error: agents/a.yaml orchestra.projects[0].lead: the agent has no conversation personas: leave lead out (the agent's own instructions apply)"]);
+    });
+
+    test("a project key is there once for each agent", () => {
+      const root = registryDir({
+        "pools.yaml": POOLS,
+        "agents/a.yaml": agentYaml("a", PERSONAS + link("    - { project: ops, lead: lead, worker: worker }\n    - { project: ops, lead: worker, worker: worker }\n")),
+      });
+      expect(messages(root)).toEqual(['error: agents/a.yaml orchestra.projects[1].project: the project "ops" is there two times']);
+      // Two agents may name one project.
+      const two = registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a", link("    - project: ops\n")), "agents/b.yaml": agentYaml("b", link("    - project: ops\n")) });
+      expect(messages(two)).toEqual([]);
+    });
+
+    test("the shape is strict: a project key, at most 50 projects, no unknown fields", () => {
+      const bad = (entries: string) => messages(registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a", link(entries)) }));
+      expect(bad("    - project: Ops\n")[0]).toStartWith("error: agents/a.yaml orchestra.projects[0].project: must be an Orchestra project key");
+      expect(bad("    - project: o\n")[0]).toStartWith("error: agents/a.yaml orchestra.projects[0].project: must be an Orchestra project key");
+      expect(bad(`    - project: ${"o".repeat(41)}\n`)[0]).toStartWith("error: agents/a.yaml orchestra.projects[0].project: must be an Orchestra project key");
+      expect(bad("    - { project: ops, owner: x }\n")).toHaveLength(1);
+      const many = Array.from({ length: 51 }, (_, n) => `    - project: p${n}\n`).join("");
+      expect(bad(many)).toEqual(["error: agents/a.yaml orchestra.projects: at most 50 projects"]);
+      expect(bad(Array.from({ length: 50 }, (_, n) => `    - project: p${n}\n`).join(""))).toEqual([]);
+      expect(messages(registryDir({ "pools.yaml": POOLS, "agents/a.yaml": agentYaml("a", "orchestra: { teams: [] }\n") }))).toHaveLength(1);
+    });
+  });
 });

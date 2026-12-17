@@ -146,7 +146,7 @@ that a private conversation exists. A write with a `clientRequestId` that was us
 | --- | --- | --- |
 | `GET /config.json` (no sign-in) | | `{ auth: "entra" \| "dev", tenantId?, clientId?, scope?, devPeople? }` |
 | `GET /healthz` (no sign-in) | | `{ ok: true }` |
-| `GET /v1/version` (no sign-in) | | `{ version, api, requires: { sand: { version, api, questions } } }`. `api` is the version of this contract; a breaking change increments it. `questions`: the Sand version that the questions of the agent need. |
+| `GET /v1/version` (no sign-in) | | `{ version, api, requires: { sand: { version, api, questions } }, features }`. `api` is the version of this contract; a breaking change increments it. `questions`: the Sand version that the questions of the agent need. `features`: what this version has, for another product to check before it uses it; `orchestra.projects`: the registry link to Orchestra projects and its path ("Orchestra's path"). |
 | `GET /v1/openapi.json` (sign-in optional) | | The OpenAPI 3.1 document of the run API. With a token, also the schemas of each run persona that the caller may invoke ([runs.md](runs.md)). A token that is not valid: `401`. |
 | `GET /v1/me` | | `{ principal, name, groups, roles }` |
 | `GET /v1/people` | `?q=` | `{ people: Person[] }`: the people who signed in to Agent Plane before |
@@ -171,6 +171,42 @@ that a private conversation exists. A write with a `clientRequestId` that was us
 
 The phase 1 paths stay: `POST /v1/agents/{id}/conversations` makes a chat with one member,
 `POST /v1/conversations/{id}/inputs` is the same as `POST .../messages`, and `GET .../events` reads Sand's events.
+
+## Orchestra's path
+
+Orchestra lists the agents that a project can use (Orchestra `docs/design/project-agents.md` §3, §7). The registry
+names the projects (`orchestra.projects` of an agent definition, [design.md](design.md), "The Orchestra link").
+
+`GET /v1/services/orchestra/projects/{key}/agents`
+
+- Caller: only Orchestra's service identity: an app-only token with the app role `AgentPlane.Invoke` whose app ID is
+  `AGENTPLANE_ORCHESTRA_APP_ID`. Another service, a person or an agent: `403 forbidden`. No sign-in: `401`.
+- `AGENTPLANE_ORCHESTRA_APP_ID` not set: `404 not_found`, before the sign-in.
+- `{key}`: an Orchestra project key (`^[a-z][a-z0-9-]{1,39}$`); another value is `400 invalid`. A key that no agent
+  names: `{ items: [] }`. Agent Plane does not know Orchestra's projects: the link waits until the project exists.
+- Errors have the shape of this page, `{ "error": { "code", "message" } }`.
+
+```ts
+{
+  items: {
+    id: string;                 // the agent ID
+    displayName: string;
+    description: string;
+    team: string;
+    lead: { id: string; instructions: string | null } | null;     // the persona of lead threads
+    worker: { id: string; instructions: string | null } | null;   // the persona of workers, dispatches, the agent's runs
+    instructions: string | null;   // an agent with no persona: the instructions of its sessions; else null
+    mcp: { servers: Record<string, { gateway: string; tools: string[] }> } | null;   // as in AgentDetail
+  }[];
+}
+```
+
+- `lead` and `worker` are null exactly when the agent has no conversation persona; then `instructions` has the
+  agent's own instructions. The `instructions` of a persona are those of `AgentDetail` (the header and the persona's
+  file).
+- The agents come in the order of the registry (by file name). Not in the answer: the identities and environments
+  (Entra agent ID, Sand identity, GitHub App, Teams bot, pools), the Switchboard profiles, the access lists, the
+  elevations and the A2A edges.
 
 ## Questions of the agent
 
