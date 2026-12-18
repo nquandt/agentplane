@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.17.1
+
 - Web: the sign-in no longer goes stale after the page was left open for a long time. When the API refuses a
   token (401), the page gets a new token and sends the request again; when the API refuses that one too, the page
   signs in again with a redirect. Each MSAL failure now causes that redirect, except a network failure and a sign-in
