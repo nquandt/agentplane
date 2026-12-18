@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Web: the sign-in no longer goes stale after the page was left open for a long time. When the API refuses a
+  token (401), the page gets a new token and sends the request again; when the API refuses that one too, the page
+  signs in again with a redirect. Each MSAL failure now causes that redirect, except a network failure and a sign-in
+  that is already in progress (before, only a list of known codes did). Before, the person had to sign out and in.
 ## 0.17.0
 
 - Registry: an agent definition can name the Orchestra projects that it works on, with the persona of lead threads

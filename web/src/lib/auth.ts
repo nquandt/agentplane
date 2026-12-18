@@ -54,8 +54,8 @@ export async function prepareSignIn(): Promise<void> {
   msal.setActiveAccount(account);
 }
 
-/** The headers that sign in an API call. */
-export async function authHeaders(): Promise<Record<string, string>> {
+/** The headers that sign in an API call. `newToken`: get a new access token, not the cached one (after a 401). */
+export async function authHeaders(newToken = false): Promise<Record<string, string>> {
   if (config.auth === "dev") {
     if (!devPerson) return {};
     return {
@@ -68,17 +68,22 @@ export async function authHeaders(): Promise<Record<string, string>> {
   }
   if (!msal || !account || !config.scope) return {};
   try {
-    const result = await msal.acquireTokenSilent({ scopes: [config.scope], account });
+    const result = await msal.acquireTokenSilent({ scopes: [config.scope], account, forceRefresh: newToken });
     return { authorization: `Bearer ${result.accessToken}` };
   } catch (error) {
     // An expired session or a hidden iframe that timed out: sign in again with a redirect, once a minute at most.
-    if (silentFailureNeedsRedirect(error) && redirectAllowed(sessionStorage.getItem(REDIRECT_KEY), Date.now())) {
-      sessionStorage.setItem(REDIRECT_KEY, String(Date.now()));
-      await msal.acquireTokenRedirect({ scopes: [config.scope], account });
-      await new Promise<never>(() => {}); // The page goes away.
-    }
+    if (silentFailureNeedsRedirect(error)) await signInAgain();
     throw error;
   }
+}
+
+/** Sign in again with a redirect (the API refused a new token, or MSAL cannot get one), once a minute at most. */
+export async function signInAgain(): Promise<void> {
+  if (!msal || !account || !config.scope) return;
+  if (!redirectAllowed(sessionStorage.getItem(REDIRECT_KEY), Date.now())) return;
+  sessionStorage.setItem(REDIRECT_KEY, String(Date.now()));
+  await msal.acquireTokenRedirect({ scopes: [config.scope], account });
+  await new Promise<never>(() => {}); // The page goes away.
 }
 
 export function currentDevPerson(): DevPerson | null {
