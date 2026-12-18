@@ -1,5 +1,6 @@
 // A small typed client of the chat API (docs/api.md).
-import { authHeaders } from "./auth.ts";
+import { authHeaders, signInAgain } from "./auth.ts";
+import { sendWithSignIn } from "./silent-token.ts";
 import type {
   Activity,
   AgentAccess,
@@ -31,9 +32,11 @@ export class ApiError extends Error {
 }
 
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const headers: Record<string, string> = { accept: "application/json", ...(await authHeaders()) };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  const answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+  const answer = await sendWithSignIn(async (newToken) => {
+    const headers: Record<string, string> = { accept: "application/json", ...(await authHeaders(newToken)) };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    return fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+  }, signInAgain);
   const data = (await answer.json().catch(() => null)) as unknown;
   if (!answer.ok) {
     const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
@@ -52,10 +55,12 @@ export class RunProblem extends ApiError {
 
 /** A call of the run API (docs/runs.md): its errors are problem+json. */
 async function runCall<T>(method: string, path: string, body?: unknown, extra: { key?: string; signal?: AbortSignal } = {}): Promise<T> {
-  const headers: Record<string, string> = { accept: "application/json", ...(await authHeaders()) };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  if (extra.key) headers["idempotency-key"] = extra.key;
-  const answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: extra.signal });
+  const answer = await sendWithSignIn(async (newToken) => {
+    const headers: Record<string, string> = { accept: "application/json", ...(await authHeaders(newToken)) };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    if (extra.key) headers["idempotency-key"] = extra.key;
+    return fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: extra.signal });
+  }, signInAgain);
   const data = (await answer.json().catch(() => null)) as Partial<RunProblemBody> & { error?: { code?: string; message?: string } } | null;
   if (!answer.ok) {
     // A refusal before the run API (for example a sign-in error of the conversation API) has the other format.

@@ -1,26 +1,37 @@
 /**
  * When a silent token request fails, decide if the page must sign in again with a redirect.
  *
- * MSAL gives InteractionRequiredAuthError when Entra needs the person. It gives a BrowserAuthError when its hidden
- * iframe cannot finish: for example after the 24-hour SPA refresh token expires and the browser blocks third-party
- * cookies (`timed_out`, `monitor_window_timeout`). A redirect fixes both cases, because it uses the Entra session
- * cookie as a first-party cookie.
+ * Each MSAL failure needs a redirect, except a network failure (the computer just woke up: the next request works)
+ * and a sign-in that is already in progress. Before, only a list of known codes caused a redirect, and a failure with
+ * another code left the page without a sign-in until the person signed out. A redirect uses the Entra session cookie
+ * as a first-party cookie, so it also works when the 24-hour SPA refresh token expired and the browser blocks the
+ * hidden iframe.
  */
-const REDIRECT_CODES = new Set([
-  "timed_out",
-  "monitor_window_timeout",
-  "block_iframe_reload",
-  "no_tokens_found",
-  "login_required",
-  "interaction_required",
-  "consent_required",
+const NO_REDIRECT_CODES = new Set([
+  "no_network_connectivity",
+  "post_request_failed",
+  "get_request_failed",
+  "interaction_in_progress",
+  "interaction_in_progress_cancelled",
 ]);
 
 export function silentFailureNeedsRedirect(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const e = error as { name?: unknown; errorCode?: unknown };
   if (e.name === "InteractionRequiredAuthError") return true;
-  return typeof e.errorCode === "string" && REDIRECT_CODES.has(e.errorCode);
+  return typeof e.errorCode === "string" && !NO_REDIRECT_CODES.has(e.errorCode);
+}
+
+/**
+ * Send a request; when the API refuses the token (401), get a new token and send it one more time. When the API
+ * refuses the new token too, `signInAgain` runs (a redirect). `send(true)` must use a new token, not the cached one.
+ */
+export async function sendWithSignIn(send: (newToken: boolean) => Promise<Response>, signInAgain: () => Promise<void>): Promise<Response> {
+  const first = await send(false);
+  if (first.status !== 401) return first;
+  const second = await send(true);
+  if (second.status === 401) await signInAgain();
+  return second;
 }
 
 /** The time a redirect must wait after the last one, so that a redirect that does not help cannot loop. */
